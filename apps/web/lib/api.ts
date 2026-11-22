@@ -82,7 +82,14 @@ export interface ConfirmUploadResponse {
   duplicate_of_document_id: string | null;
 }
 
-/** Pipeline status values matching the backend's DocumentStatus enum. */
+/**
+ * Pipeline status values matching the backend's DocumentStatus enum.
+ *
+ * (9B) A closed union of the nine states a document moves through; the
+ * register's badge map and the review-queue's WHERE clause both read
+ * from this union, so a typo would fail at the type-check step rather
+ * than ship as a silent string comparison.
+ */
 export type DocumentStatus =
   | 'uploaded'
   | 'queued'
@@ -94,7 +101,15 @@ export type DocumentStatus =
   | 'failed'
   | 'archived';
 
-/** One document summary (9B naming — camelCase fields). */
+/**
+ * One document summary — the client-side shape for list rows.
+ *
+ * (9B) camelCase fields (``filename``, not ``file_name``) because the
+ * register renders these often and the front-end style guide prefers
+ * camelCase at the rendering layer. The raw ``DocumentRecord`` shape
+ * still travels the wire; ``toSummary`` in ``api.ts`` transforms it
+ * before the query cache stores it.
+ */
 export type DocumentSummary = {
   id: string;
   filename: string;
@@ -106,7 +121,14 @@ export type DocumentSummary = {
   created_at: string;
 };
 
-/** Paginated list wrapper (9B contract). */
+/**
+ * Paginated list wrapper (9B contract).
+ *
+ * Wraps a page of items with the metadata a pager needs: ``page``,
+ * ``page_size``, ``total``, and the derived ``total_pages``. The
+ * register's skip/limit state is translated to ``page`` here so the
+ * table component can render "page 1 of N" directly.
+ */
 export type Paginated<T> = {
   items: T[];
   total: number;
@@ -115,7 +137,13 @@ export type Paginated<T> = {
   total_pages: number;
 };
 
-/** Transform backend's DocumentRecord → DocumentSummary. */
+/**
+ * Transform backend's ``DocumentRecord`` → ``DocumentSummary``.
+ *
+ * The single place the snake_case-to-camelCase rename happens; every
+ * caller that needs a summary for rendering goes through this, so the
+ * rename can't drift across consumers.
+ */
 function toSummary(record: DocumentRecord): DocumentSummary {
   return {
     id: record.id,
@@ -129,7 +157,7 @@ function toSummary(record: DocumentRecord): DocumentSummary {
   };
 }
 
-/** One extracted field (9C). */
+/** One extracted field, as GET /review/documents/{id}/fields returns. */
 export interface FieldRecord {
   id: string;
   field_key: string;
@@ -143,7 +171,7 @@ export interface FieldRecord {
   is_required: boolean;
 }
 
-/** One audit log row (9C). */
+/** One audit log row, as GET /audit/documents/{id}/logs returns. */
 export interface AuditLogRecord {
   id: string;
   action: string;
@@ -154,7 +182,7 @@ export interface AuditLogRecord {
   created_at: string;
 }
 
-/** One export row (9C). */
+/** One export row, as GET /exports/documents/{id}/exports returns. */
 export interface ExportRecord {
   id: string;
   format: 'json' | 'csv';
@@ -166,7 +194,7 @@ export interface ExportRecord {
   error_message: string | null;
 }
 
-/** Extraction status response (9C). */
+/** GET /extraction/documents/{id}/extraction-status response body. */
 export interface ExtractionStatusResponse {
   document_status: string;
   latest_job: {
@@ -179,6 +207,25 @@ export interface ExtractionStatusResponse {
     created_at: string;
     completed_at: string | null;
   } | null;
+}
+
+/** GET /documents/summary response body (Phase 9D). */
+export interface DocumentsSummaryResponse {
+  total: number;
+  awaiting_review: number;
+  in_pipeline: number;
+  approved: number;
+  failed: number;
+  by_status: Record<string, number>;
+}
+
+/** GET /review/queue response body — the register's shape, queue-scoped. */
+export type ReviewQueueResponse = DocumentsListResponse;
+
+/** One org-wide export row: ExportRecord plus its document's name (9D). */
+export interface ExportListItemRecord extends ExportRecord {
+  document_id: string;
+  document_file_name: string;
 }
 
 /**
@@ -227,13 +274,21 @@ async function fetchWithAuth<T>(path: string, init: RequestInit = {}): Promise<T
 }
 
 /**
- * The backend surface Phases 9B and 9C need: list, detail, the
+ * The backend surface Phases 9B, 9C, and 9D need: list, detail, the
  * two-step upload flow, review/audit/export reads and mutations, the
- * job status poll, and the source-PDF read URL — one place to extend,
- * not many.
+ * job status poll, the source-PDF read URL, and the workspace
+ * surfaces (summary, review queue, org-wide exports, org-wide audit).
+ * One place to extend, not many.
  */
 export const api = {
-  /** GET /documents — paginated, returns DocumentSummary (9B contract). */
+  /**
+   * GET /documents — one page of the org's documents, newest first.
+   *
+   * (9B) Returns ``Paginated<DocumentSummary>``: the raw backend
+   * response is mapped through ``toSummary`` and wrapped with paging
+   * metadata so the table can render page numbers without a second
+   * round-trip.
+   */
   getDocuments(
     params: { page?: number; pageSize?: number } = {},
   ): Promise<Paginated<DocumentSummary>> {
@@ -253,17 +308,17 @@ export const api = {
     }));
   },
 
-  /** GET /documents/{id} — one document's metadata (raw backend shape). */
+  /** GET /documents/{id} — one document's metadata. */
   getDocument(id: string): Promise<DocumentRecord> {
     return fetchWithAuth<DocumentRecord>(`/documents/${id}`);
   },
 
-  /** GET /review/documents/{id}/fields — all fields with review status (9C). */
+  /** GET /review/documents/{id}/fields — every field with review status. */
   getDocumentFields(documentId: string): Promise<FieldRecord[]> {
     return fetchWithAuth<FieldRecord[]>(`/review/documents/${documentId}/fields`);
   },
 
-  /** PATCH /review/fields/{id} — correct one field's value (9C). */
+  /** PATCH /review/fields/{id} — correct one field's value. */
   correctField(fieldId: string, data: { value: string; reason?: string }): Promise<FieldRecord> {
     return fetchWithAuth<FieldRecord>(`/review/fields/${fieldId}`, {
       method: 'PATCH',
@@ -271,12 +326,12 @@ export const api = {
     });
   },
 
-  /** POST /review/fields/{id}/accept (9C). */
+  /** POST /review/fields/{id}/accept — endorse the machine value. */
   acceptField(fieldId: string): Promise<FieldRecord> {
     return fetchWithAuth<FieldRecord>(`/review/fields/${fieldId}/accept`, { method: 'POST' });
   },
 
-  /** POST /review/fields/{id}/reject (9C). */
+  /** POST /review/fields/{id}/reject — clear the field, keep the original. */
   rejectField(fieldId: string, data: { reason?: string }): Promise<FieldRecord> {
     return fetchWithAuth<FieldRecord>(`/review/fields/${fieldId}/reject`, {
       method: 'POST',
@@ -284,14 +339,14 @@ export const api = {
     });
   },
 
-  /** POST /review/documents/{id}/approve (9C). */
+  /** POST /review/documents/{id}/approve — the document-level verdict. */
   approveDocument(documentId: string): Promise<DocumentRecord> {
     return fetchWithAuth<DocumentRecord>(`/review/documents/${documentId}/approve`, {
       method: 'POST',
     });
   },
 
-  /** POST /review/documents/{id}/reject (9C). */
+  /** POST /review/documents/{id}/reject — reject the document. */
   rejectDocument(documentId: string, data: { reason?: string }): Promise<DocumentRecord> {
     return fetchWithAuth<DocumentRecord>(`/review/documents/${documentId}/reject`, {
       method: 'POST',
@@ -299,17 +354,17 @@ export const api = {
     });
   },
 
-  /** GET /audit/documents/{id}/logs (9C). */
+  /** GET /audit/documents/{id}/logs — the append-only trail, newest first. */
   getAuditLogs(documentId: string): Promise<AuditLogRecord[]> {
     return fetchWithAuth<AuditLogRecord[]>(`/audit/documents/${documentId}/logs`);
   },
 
-  /** GET /exports/documents/{id}/exports (9C). */
+  /** GET /exports/documents/{id}/exports — past exports, newest first. */
   getExports(documentId: string): Promise<ExportRecord[]> {
     return fetchWithAuth<ExportRecord[]>(`/exports/documents/${documentId}/exports`);
   },
 
-  /** POST /exports/documents/{id}/export (9C). */
+  /** POST /exports/documents/{id}/export — generate one export (json/csv). */
   createExport(documentId: string, data: { format: 'json' | 'csv' }): Promise<ExportRecord> {
     return fetchWithAuth<ExportRecord>(`/exports/documents/${documentId}/export`, {
       method: 'POST',
@@ -317,14 +372,51 @@ export const api = {
     });
   },
 
-  /** GET /extraction/documents/{id}/extraction-status (9C). */
+  /** GET /extraction/documents/{id}/extraction-status — document + latest job. */
   getExtractionStatus(documentId: string): Promise<ExtractionStatusResponse> {
     return fetchWithAuth<ExtractionStatusResponse>(
       `/extraction/documents/${documentId}/extraction-status`,
     );
   },
 
-  /** POST /documents/upload-url (9B). */
+  // ---------------------------------------------------------------------
+  // Phase 9D — the workspace surfaces: summary, review queue, org-wide
+  // export register, org-wide audit trail. Read-only, one call each.
+  // ---------------------------------------------------------------------
+
+  /** GET /documents/summary — the org's document counts by status bucket. */
+  getDocumentsSummary(): Promise<DocumentsSummaryResponse> {
+    return fetchWithAuth<DocumentsSummaryResponse>('/documents/summary');
+  },
+
+  /** GET /review/queue — the org's reviewable documents, newest first. */
+  getReviewQueue(params: { skip?: number; limit?: number } = {}): Promise<ReviewQueueResponse> {
+    const query = new URLSearchParams({
+      skip: String(params.skip ?? 0),
+      limit: String(params.limit ?? 20),
+    });
+    return fetchWithAuth<ReviewQueueResponse>(`/review/queue?${query.toString()}`);
+  },
+
+  /** GET /exports — the org's exports across documents, newest first. */
+  getOrgExports(params: { skip?: number; limit?: number } = {}): Promise<ExportListItemRecord[]> {
+    const query = new URLSearchParams({
+      skip: String(params.skip ?? 0),
+      limit: String(params.limit ?? 20),
+    });
+    return fetchWithAuth<ExportListItemRecord[]>(`/exports?${query.toString()}`);
+  },
+
+  /** GET /audit/logs — the org's audit trail across entities, newest first. */
+  getOrgAuditLogs(params: { skip?: number; limit?: number } = {}): Promise<AuditLogRecord[]> {
+    const query = new URLSearchParams({
+      skip: String(params.skip ?? 0),
+      limit: String(params.limit ?? 20),
+    });
+    return fetchWithAuth<AuditLogRecord[]>(`/audit/logs?${query.toString()}`);
+  },
+
+  /** POST /documents/upload-url — step 1 of the upload flow: mint the signed URL. */
   requestUploadUrl(data: {
     file_name: string;
     content_type: string;
@@ -336,7 +428,7 @@ export const api = {
     });
   },
 
-  /** POST /documents — confirm upload (9B). */
+  /** POST /documents — step 2: confirm the object landed in storage. */
   confirmUpload(data: {
     document_id: string;
     storage_path: string;
@@ -351,35 +443,56 @@ export const api = {
   },
 
   /**
-   * GET /documents/{id}/download — a short-lived read URL for the source PDF (9C).
+   * GET /documents/{id}/download — the source PDF's bytes as a blob URL.
    *
    * The endpoint responds with the object's bytes; calling it with
    * fetch and reading the blob URL gives the viewer a same-origin URL
    * pdf.js can load, while the Authorization header (which a plain
    * <a href> cannot carry) authenticates the read.
    */
-  async getDocumentDownloadUrl(id: string): Promise<string> {
-    const supabase = createClient();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
+  getDocumentDownloadUrl(id: string): Promise<string> {
+    return fetchBytesAsBlobUrl(`/documents/${id}/download`, 'application/pdf');
+  },
 
-    const headers: Record<string, string> = {
-      Accept: 'application/pdf',
-      ...(session !== null ? { Authorization: `Bearer ${session.access_token}` } : {}),
-    };
-
-    const response = await fetch(`${env.apiBaseUrl}/documents/${id}/download`, { headers });
-    if (!response.ok) {
-      throw new ApiError(
-        'DOWNLOAD_FAILED',
-        'The document could not be fetched.',
-        response.status,
-        null,
-      );
-    }
-
-    const blob = await response.blob();
-    return URL.createObjectURL(blob);
+  /**
+   * GET /documents/{id}/exports/{id}/download — an export file's bytes
+   * as a blob URL.
+   *
+   * The same constraint as the source PDF: the endpoint authorizes with
+   * the Bearer header, which a plain <a href> cannot attach, so the row
+   * fetches the bytes with the session and object-URLs them — the
+   * download attribute then saves them under the export's own name.
+   */
+  getExportDownloadUrl(documentId: string, exportId: string): Promise<string> {
+    return fetchBytesAsBlobUrl(
+      `/documents/${documentId}/exports/${exportId}/download`,
+      'application/octet-stream',
+    );
   },
 };
+
+/**
+ * One authenticated byte fetch → one blob URL, for every download this
+ * app offers (source PDF, export files): the Authorization header rides
+ * on a fetch (impossible for a plain link), and the object URL is then
+ * same-origin, cacheable, and — with `download` — a save dialog.
+ */
+async function fetchBytesAsBlobUrl(path: string, accept: string): Promise<string> {
+  const supabase = createClient();
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  const headers: Record<string, string> = {
+    Accept: accept,
+    ...(session !== null ? { Authorization: `Bearer ${session.access_token}` } : {}),
+  };
+
+  const response = await fetch(`${env.apiBaseUrl}${path}`, { headers });
+  if (!response.ok) {
+    throw new ApiError('DOWNLOAD_FAILED', 'The file could not be fetched.', response.status, null);
+  }
+
+  const blob = await response.blob();
+  return URL.createObjectURL(blob);
+}

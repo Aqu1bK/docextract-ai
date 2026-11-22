@@ -13,6 +13,11 @@ streams the stored export file through the API (bytes via the storage
 provider's ``download_file``, which is the documented contract at this
 product's ≤10 MB scale) with the response headers a browser needs to
 save the file rather than render it.
+
+Phase 9D adds ``GET /exports``: the org-wide export register — every
+export row in the caller's organization, joined with its document's
+file name, newest first, paginated like the documents list. Metadata
+only, same as the per-document list, so all four roles may read it.
 """
 
 from fastapi import APIRouter, Depends, status
@@ -25,7 +30,9 @@ from app.db.models import Document, Export, User
 from app.db.session import get_db
 from app.domain.enums import RoleName
 from app.errors import NotFoundException
+from app.schemas.documents_list import DocumentsListQuery
 from app.schemas.export import CreateExportRequest, ExportOut
+from app.schemas.workspace import ExportListItemOut
 from app.services.export import generate_export, list_document_exports
 from app.storage.base import StorageProvider
 from app.storage.factory import get_storage
@@ -34,6 +41,43 @@ router = APIRouter()
 
 # Media types for the two export formats, by file extension.
 EXPORT_MEDIA_TYPES: dict[str, str] = {"json": "application/json", "csv": "text/csv"}
+
+
+@router.get("", response_model=list[ExportListItemOut])
+def get_org_exports(
+    query: DocumentsListQuery = Depends(),  # noqa: B008
+    user: User = Depends(  # noqa: B008
+        require_roles(  # noqa: B008
+            [RoleName.ADMIN, RoleName.REVIEWER, RoleName.UPLOADER, RoleName.VIEWER]
+        )
+    ),
+    db: Session = Depends(get_db),  # noqa: B008
+) -> list[ExportListItemOut]:
+    """List the organization's exports across all documents, newest first.
+
+    The exports register's read: one joined query (Export rows plus the
+    document's file name) scoped by the signed-in user's organization,
+    paginated with the same clamped skip/limit the documents list uses.
+    Metadata only — statuses, row counts, retention expiries — so every
+    role may read it, exactly like the per-document export list.
+    """
+    rows = db.execute(
+        select(Export, Document.file_name)
+        .join(Document, Export.document_id == Document.id)
+        .where(Export.organization_id == user.organization_id)
+        .order_by(Export.created_at.desc(), Export.id.desc())
+        .offset(query.skip)
+        .limit(query.limit)
+    ).all()
+
+    return [
+        ExportListItemOut(
+            **ExportOut.model_validate(export).model_dump(),
+            document_id=export.document_id,
+            document_file_name=file_name,
+        )
+        for export, file_name in rows
+    ]
 
 
 @router.post(

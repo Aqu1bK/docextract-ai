@@ -23,16 +23,21 @@ import { api } from './api';
  * mutations invalidate both their own key and the document's, so the
  * status badge and the approval panel's blockers update in the same
  * sweep as the row the reviewer acted on.
+ *
+ * Phase 9D adds the workspace surfaces (summary, review queue,
+ * org-wide exports, org-wide audit) and extends the invalidation
+ * sweeps of every verdict mutation so every screen showing the same
+ * fact refreshes together.
  */
 
 /**
  * Documents list query, keyed by page so each page caches separately.
- * `keepPreviousData` dims the stale page while the next one loads instead
- * of flashing the skeleton.
  *
- * The error generic is pinned to `ApiError` because `fetchWithAuth` in
- * lib/api.ts throws ApiError on any non-2xx response — callers downstream
- * (the documents table's error panel) branch on `error.code`.
+ * (9B) Object params `{ page, pageSize }` keep the register's state
+ * in one shape, ``keepPreviousData`` dims the stale page while the
+ * next one loads instead of flashing the skeleton, and the
+ * ``ApiError`` generic lets the error panel branch on
+ * ``error.code`` (e.g. UNAUTHORIZED → redirect to /login).
  */
 export function useDocuments(params: { page?: number; pageSize?: number } = {}) {
   const page = params.page ?? 1;
@@ -53,9 +58,17 @@ export function useDocuments(params: { page?: number; pageSize?: number } = {}) 
  * and the caller (the upload page) should be able to treat "upload a
  * File" as a single async unit with one success and one failure path.
  *
+ * (9B) The caller passes ``{ file }`` (one object, destructured) so the
+ * upload page's state is a shape, not a naked File. The mutation returns
+ * a ``DocumentSummary`` shape — ``id``, ``filename``, ``size_bytes``,
+ * ``created_at`` — so the success toast can render the uploaded file's
+ * facts without reaching back into the response envelope.
+ *
  * `onSuccess` invalidates the documents key: every cached page of the
  * list is marked stale, active lists refetch, and the table shows the
- * new row without a manual refresh.
+ * new row without a manual refresh. Phase 9D also sweeps the dashboard
+ * summary and review queue so the new document's status lands on every
+ * workspace surface in the same tick.
  */
 export function useUploadDocument() {
   const queryClient = useQueryClient();
@@ -101,6 +114,8 @@ export function useUploadDocument() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['documents'] });
+      void queryClient.invalidateQueries({ queryKey: ['documents-summary'] });
+      void queryClient.invalidateQueries({ queryKey: ['review-queue'] });
     },
   });
 }
@@ -196,6 +211,7 @@ export function useCorrectField(documentId: string) {
       void queryClient.invalidateQueries({ queryKey: ['document-fields', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['document', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['audit-logs', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['org-audit-logs'] });
     },
   });
 }
@@ -209,6 +225,7 @@ export function useAcceptField(documentId: string) {
       void queryClient.invalidateQueries({ queryKey: ['document-fields', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['document', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['audit-logs', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['org-audit-logs'] });
     },
   });
 }
@@ -223,6 +240,7 @@ export function useRejectField(documentId: string) {
       void queryClient.invalidateQueries({ queryKey: ['document-fields', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['document', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['audit-logs', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['org-audit-logs'] });
     },
   });
 }
@@ -236,6 +254,9 @@ export function useApproveDocument(documentId: string) {
       void queryClient.invalidateQueries({ queryKey: ['document', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['documents'] });
       void queryClient.invalidateQueries({ queryKey: ['audit-logs', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['documents-summary'] });
+      void queryClient.invalidateQueries({ queryKey: ['review-queue'] });
+      void queryClient.invalidateQueries({ queryKey: ['org-audit-logs'] });
     },
   });
 }
@@ -249,6 +270,9 @@ export function useRejectDocument(documentId: string) {
       void queryClient.invalidateQueries({ queryKey: ['document', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['documents'] });
       void queryClient.invalidateQueries({ queryKey: ['audit-logs', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['documents-summary'] });
+      void queryClient.invalidateQueries({ queryKey: ['review-queue'] });
+      void queryClient.invalidateQueries({ queryKey: ['org-audit-logs'] });
     },
   });
 }
@@ -262,6 +286,67 @@ export function useCreateExport(documentId: string) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['exports', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['audit-logs', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['org-exports'] });
+      void queryClient.invalidateQueries({ queryKey: ['org-audit-logs'] });
     },
+  });
+}
+
+/**
+ * One completed export's file as a blob URL, for the row's save action.
+ *
+ * The same bearer-header constraint as the source PDF: the download
+ * endpoint authorizes with the session token, which a plain link cannot
+ * carry, so the bytes are fetched and object-URLed here. One query
+ * instance per row (keyed by export id), each fetching at most once —
+ * a completed export's bytes never change, so the URL stays good for
+ * as long as the tab holds it.
+ */
+export function useExportDownloadUrl(documentId: string, exportId: string) {
+  return useQuery({
+    queryKey: ['export-download', documentId, exportId],
+    queryFn: () => api.getExportDownloadUrl(documentId, exportId),
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+// ----------------------------------------------------------------------
+// Phase 9D — the workspace surfaces: summary, review queue, org-wide
+// export register, org-wide audit trail. The mutations above sweep
+// ['documents-summary'] and ['review-queue'] (and the org trails) in
+// their onSuccess, so every verdict a reviewer renders on one screen
+// updates every other screen that shows the same fact.
+// ----------------------------------------------------------------------
+
+/** The org's document counts — one summary object, no page key. */
+export function useDocumentsSummary() {
+  return useQuery({
+    queryKey: ['documents-summary'],
+    queryFn: () => api.getDocumentsSummary(),
+  });
+}
+
+/** The org's reviewable documents, keyed by page like the register. */
+export function useReviewQueue(skip = 0, limit = 20) {
+  return useQuery({
+    queryKey: ['review-queue', skip, limit],
+    queryFn: () => api.getReviewQueue({ skip, limit }),
+  });
+}
+
+/** The org's exports across documents, keyed by page. */
+export function useOrgExports(skip = 0, limit = 20) {
+  return useQuery({
+    queryKey: ['org-exports', skip, limit],
+    queryFn: () => api.getOrgExports({ skip, limit }),
+  });
+}
+
+/** The org's audit trail across entities, keyed by page. */
+export function useOrgAuditLogs(skip = 0, limit = 20) {
+  return useQuery({
+    queryKey: ['org-audit-logs', skip, limit],
+    queryFn: () => api.getOrgAuditLogs({ skip, limit }),
   });
 }

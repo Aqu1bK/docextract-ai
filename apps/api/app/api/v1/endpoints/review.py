@@ -9,6 +9,12 @@ service layer only flushes inside the caller's transaction, so the
 endpoint is the transaction boundary where a review decision either
 becomes durable together with its review_action and audit rows, or not
 at all.
+
+Phase 9D adds ``GET /review/queue``: the org's reviewable documents as
+their own read model — not a client-side filter on the register, but a
+server-side WHERE on the reviewable statuses. Reading the queue is broad
+(all four roles); the decisions it feeds stay gated on the existing
+endpoints below.
 """
 
 from fastapi import APIRouter, Depends
@@ -19,6 +25,7 @@ from app.db.models import User
 from app.db.session import get_db
 from app.domain.enums import RoleName
 from app.schemas.documents import DocumentOut
+from app.schemas.documents_list import DocumentsListOut, DocumentsListQuery
 from app.schemas.review import (
     CorrectFieldRequest,
     FieldOut,
@@ -32,8 +39,31 @@ from app.services.review import (
     list_document_fields,
     reject_field,
 )
+from app.services.workspace import list_review_queue
 
 router = APIRouter()
+
+
+@router.get("/queue", response_model=DocumentsListOut)
+def get_review_queue(
+    query: DocumentsListQuery = Depends(),  # noqa: B008
+    user: User = Depends(  # noqa: B008
+        require_roles(  # noqa: B008
+            [RoleName.ADMIN, RoleName.REVIEWER, RoleName.UPLOADER, RoleName.VIEWER]
+        )
+    ),
+    db: Session = Depends(get_db),  # noqa: B008
+) -> DocumentsListOut:
+    """List the organization's reviewable documents, newest first.
+
+    The queue the sidebar's Review item opens: documents in
+    needs_review or ready_for_review, org-scoped by the signed-in user's
+    organization. All four roles may read it — the queue is information,
+    and the decisions it feeds are gated on their own endpoints. The
+    response reuses the register's shape (``DocumentsListOut``) so the
+    client renders one document model in both places.
+    """
+    return list_review_queue(db, user, query)
 
 
 @router.get("/documents/{document_id}/fields", response_model=list[FieldOut])

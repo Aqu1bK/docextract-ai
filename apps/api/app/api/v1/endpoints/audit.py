@@ -9,6 +9,13 @@ through the document answers "may this caller read this document's
 history?" with the same convention as every other org-scoped read here,
 and a foreign document is a 404, not a 403 that confirms existence).
 
+Phase 9D adds ``GET /audit/logs``: the org-wide trail — the same rows
+the per-document timeline shows, unfiltered by entity, newest first,
+paginated with the register's clamped skip/limit. The org scoping moves
+to the trail's own ``organization_id`` column (there is no document to
+scope through), and a foreign org simply sees none of the rows: a list
+shaped read answers absence, not existence.
+
 Rows are read-only: this router exists so the trail can be queried, and
 every write continues to funnel through ``app.services.audit.write_audit_log``
 exactly as before.
@@ -24,8 +31,42 @@ from app.db.session import get_db
 from app.domain.enums import RoleName
 from app.errors import NotFoundException
 from app.schemas.audit import AuditLogOut
+from app.schemas.documents_list import DocumentsListQuery
 
 router = APIRouter()
+
+
+@router.get("/logs", response_model=list[AuditLogOut])
+def get_org_audit_logs(
+    query: DocumentsListQuery = Depends(),  # noqa: B008
+    user: User = Depends(  # noqa: B008
+        require_roles(  # noqa: B008
+            [RoleName.ADMIN, RoleName.REVIEWER, RoleName.UPLOADER, RoleName.VIEWER]
+        )
+    ),
+    db: Session = Depends(get_db),  # noqa: B008
+) -> list[AuditLogOut]:
+    """List the organization's audit logs across all entities, newest first.
+
+    The org-wide trail the sidebar's Audit item opens: system rows and
+    human rows together (a worker finishing a job carries a null actor),
+    newest first with the id as the tiebreaker, org-scoped by the
+    signed-in user's organization. The same rows, the same order, and
+    the same response model as the per-document timeline — the org trail
+    is that timeline widened, not a different view of history.
+    """
+    logs = (
+        db.execute(
+            select(AuditLog)
+            .where(AuditLog.organization_id == user.organization_id)
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .offset(query.skip)
+            .limit(query.limit)
+        )
+        .scalars()
+        .all()
+    )
+    return [AuditLogOut.model_validate(log) for log in logs]
 
 
 @router.get("/documents/{document_id}/logs", response_model=list[AuditLogOut])

@@ -20,6 +20,11 @@ off. Same org scoping as the list; the review screen's field/audit/
 export reads have their own endpoints on the review, audit, and export
 routers. ``GET /documents/{document_id}/download`` streams the source
 PDF for the review screen's PDF pane.
+
+Phase 9D adds ``GET /documents/summary``: the org's document counts by
+status, computed by one GROUP BY and summed into the dashboard's four
+buckets. Registered before the ``/{document_id}`` route so "summary" is
+a path, not a document id that happens to spell a word.
 """
 
 from fastapi import APIRouter, Depends, Response
@@ -40,8 +45,10 @@ from app.schemas.documents import (
     UploadUrlResponse,
 )
 from app.schemas.documents_list import DocumentsListOut, DocumentsListQuery
+from app.schemas.documents_summary import DocumentsSummaryOut
 from app.services.documents import confirm_upload, request_upload_url
 from app.services.documents_list import list_documents
+from app.services.workspace import documents_summary
 from app.storage.base import StorageProvider
 from app.storage.factory import get_storage
 
@@ -50,6 +57,21 @@ router = APIRouter()
 
 # Every role may read the list and the detail; intake endpoints stay write-gated.
 READ_ROLES = [RoleName.ADMIN, RoleName.REVIEWER, RoleName.UPLOADER, RoleName.VIEWER]
+
+
+@router.get("/summary", response_model=DocumentsSummaryOut)
+def get_documents_summary(
+    user: User = Depends(require_roles(READ_ROLES)),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> DocumentsSummaryOut:
+    """Return the organization's document counts by status and bucket.
+
+    The dashboard's stat strip read: one GROUP BY produces every number
+    the strip shows, org-scoped by the signed-in user's organization. No
+    document body ever crosses the wire — counts are metadata, and every
+    role may read them.
+    """
+    return documents_summary(db, user)
 
 
 @router.get("", response_model=DocumentsListOut)
