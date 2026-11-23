@@ -76,6 +76,13 @@ vi.mock('@/lib/queries', () => ({
 vi.mock('react-pdf', () => ({
   Document: () => null,
   Page: () => null,
+  // The pdf-worker module reads GlobalWorkerOptions.workerSrc off this
+  // named export at import time. A stub object is enough — the setter
+  // stores the URL, and nothing in tests actually fetches it.
+  pdfjs: {
+    version: '6.5.438',
+    GlobalWorkerOptions: { workerSrc: '' },
+  },
 }));
 
 function renderDetail() {

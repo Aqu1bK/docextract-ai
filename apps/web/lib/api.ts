@@ -171,6 +171,26 @@ export interface FieldRecord {
   is_required: boolean;
 }
 
+/**
+ * The wire shape of one extracted field, exactly as FastAPI emits it.
+ *
+ * Pydantic v2 serializes ``decimal.Decimal`` as a JSON string in JSON
+ * mode — its documented, precision-preserving default — so confidence
+ * arrives as e.g. "0.42", and the OpenAPI schema declares it as
+ * {"type": "string"} for the same reason. The client-facing
+ * FieldRecord promises a number; toField below is the single place
+ * those two truths meet, so no component ever calls a Number method
+ * on a string.
+ */
+interface FieldRecordWire extends Omit<FieldRecord, 'confidence'> {
+  confidence: string;
+}
+
+/** Reconcile wire shape with client shape: Decimal-string → number. */
+function toField(wire: FieldRecordWire): FieldRecord {
+  return { ...wire, confidence: Number(wire.confidence) };
+}
+
 /** One audit log row, as GET /audit/documents/{id}/logs returns. */
 export interface AuditLogRecord {
   id: string;
@@ -315,7 +335,9 @@ export const api = {
 
   /** GET /review/documents/{id}/fields — every field with review status. */
   getDocumentFields(documentId: string): Promise<FieldRecord[]> {
-    return fetchWithAuth<FieldRecord[]>(`/review/documents/${documentId}/fields`);
+    return fetchWithAuth<FieldRecordWire[]>(`/review/documents/${documentId}/fields`).then(
+      (rows) => rows.map(toField),
+    );
   },
 
   /** PATCH /review/fields/{id} — correct one field's value. */
@@ -464,8 +486,11 @@ export const api = {
    * download attribute then saves them under the export's own name.
    */
   getExportDownloadUrl(documentId: string, exportId: string): Promise<string> {
+    // The export router is mounted at /exports, so the download route's
+    // full path carries that prefix — unlike the source-PDF download,
+    // which lives on the documents router.
     return fetchBytesAsBlobUrl(
-      `/documents/${documentId}/exports/${exportId}/download`,
+      `/exports/documents/${documentId}/exports/${exportId}/download`,
       'application/octet-stream',
     );
   },

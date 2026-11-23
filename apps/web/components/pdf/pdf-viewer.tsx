@@ -1,35 +1,36 @@
 'use client';
 
 import { useState } from 'react';
-import dynamic from 'next/dynamic';
+
+import { Document, Page, pdfjs } from 'react-pdf';
+
+import 'react-pdf/dist/Page/AnnotationLayer.css';
+import 'react-pdf/dist/Page/TextLayer.css';
 
 import { PdfToolbar, MIN_SCALE, MAX_SCALE, SCALE_STEP } from '@/components/pdf/pdf-toolbar';
-import '@/lib/pdf-worker';
 
 /**
  * PdfViewer — renders one PDF page on a canvas with page/zoom controls.
  *
- * react-pdf's Document and Page are imported with next/dynamic +
- * { ssr: false } because pdf.js touches browser APIs (Worker, canvas)
- * the server render cannot provide; the official react-pdf Next.js
- * guidance is exactly this pattern. The worker is configured by the
- * pdf-worker module import above (react-pdf deliberately leaves
- * GlobalWorkerOptions.workerSrc as a bare name the caller must point
- * at a real, same-origin URL).
+ * **SSR constraint:** pdf.js evaluates browser APIs (document, window,
+ * Worker, canvas) at module load time. This module MUST be imported
+ * through ``next/dynamic({ ssr: false })`` at the parent level so the
+ * server never evaluates it. See
+ * ``components/documents/document-detail-view.tsx`` for the import.
  *
- * The page renders at a base width (the column width the two-column
- * review layout gives the PDF side); zoom multiplies that width through
- * react-pdf's `scale` prop, which renders the page at
- * base-width × scale on its canvas.
+ * **Worker registration:** ``new URL(..., import.meta.url).toString()``
+ * lets Turbopack bundle the worker as a static asset at
+ * ``/_next/static/media/pdf.worker.min.<hash>.mjs``. This pattern was
+ * confirmed working in Next.js 16.3.6 + react-pdf 10.x (react-pdf
+ * GitHub issue #1856).
  */
-const Document = dynamic(() => import('react-pdf').then((mod) => mod.Document), {
-  ssr: false,
-  loading: () => <div className="h-96 border border-rule bg-paper-muted" aria-busy="true" />,
-});
-const Page = dynamic(() => import('react-pdf').then((mod) => mod.Page), {
-  ssr: false,
-  loading: () => <div className="h-96 border border-rule bg-paper-muted" aria-busy="true" />,
-});
+
+if (typeof window !== 'undefined') {
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+    'pdfjs-dist/build/pdf.worker.min.mjs',
+    import.meta.url,
+  ).toString();
+}
 
 /** The width (px) a 100%-zoom page renders at: the review column's PDF pane. */
 const BASE_PAGE_WIDTH = 640;
@@ -85,8 +86,8 @@ export function PdfViewer({ url }: PdfViewerProps) {
             <Page
               pageNumber={Math.min(pageNumber, lastPage)}
               width={effectiveWidth}
-              renderTextLayer={false}
-              renderAnnotationLayer={false}
+              renderTextLayer={true}
+              renderAnnotationLayer={true}
             />
           </Document>
         </div>

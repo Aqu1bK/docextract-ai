@@ -1,3 +1,5 @@
+// docextract-ai/apps/web/components/export/__tests__/export-panel.test.tsx
+
 import { render, screen } from '@testing-library/react';
 
 import { ExportPanel } from '../export-panel';
@@ -10,9 +12,13 @@ import { describe, expect, it, vi } from 'vitest';
  * The export surface's honesty contract: the create buttons exist but
  * stay disabled until the document is approved (the backend would
  * reject anything else), the list of past exports renders each row's
- * facts, and a completed row carries the download link pointing at the
- * real endpoint. Hooks are mocked at the module layer so the assertions
- * stay about the panel, not the network.
+ * facts, and a completed row carries a download link backed by a
+ * blob URL from the useExportDownloadUrl hook (same authenticated
+ * fetch pattern the org-wide register uses, since the Bearer token
+ * cannot ride on a plain <a href>).
+ *
+ * Hooks are mocked at the module layer so the assertions stay about
+ * the panel, not the network.
  */
 
 vi.mock('@/lib/queries', () => ({
@@ -22,6 +28,10 @@ vi.mock('@/lib/queries', () => ({
     variables: undefined,
     mutate: vi.fn(),
   }),
+  // useExportDownloadUrl returns the blob URL that export-row renders
+  // as the download href. A single constant suffices because the
+  // test fixture has only one completed export.
+  useExportDownloadUrl: vi.fn(() => ({ data: 'blob:mock-blob-url' })),
 }));
 
 const EXPORTS: ExportRecord[] = [
@@ -85,12 +95,16 @@ describe('ExportPanel', () => {
   it('carries the download link on the completed export only', () => {
     renderPanel('approved');
 
+    // The download link's href is the blob URL returned by the
+    // useExportDownloadUrl hook — the same authenticated fetch pattern
+    // the org-wide register uses. The plain <a href> to the HTTP
+    // endpoint was replaced because it couldn't carry the Bearer
+    // token.
     const download = screen.getByRole('link', { name: /download/i });
-    expect(download).toHaveAttribute(
-      'href',
-      'http://localhost:8000/api/v1/documents/11111111-1111-1111-1111-111111111111/exports/61111111-1111-1111-1111-111111111111/download',
-    );
+    expect(download).toHaveAttribute('href', 'blob:mock-blob-url');
+
     // The failed row shows its error, not a link.
     expect(screen.getByText('storage write failed')).toBeInTheDocument();
+    expect(screen.queryAllByRole('link', { name: /download/i })).toHaveLength(1);
   });
 });

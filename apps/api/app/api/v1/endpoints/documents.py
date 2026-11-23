@@ -173,6 +173,10 @@ def confirm_document_upload(
     The object is verified against the backend's own metadata and
     re-validated from its bytes; the documents row is only written for
     an object that exists, matches its claim, and parses as an
-    unencrypted, in-limit PDF.
+    unencrypted, in-limit PDF. The extraction job is enqueued in the
+    same transaction so the commit makes the document *and* its first
+    job durable together.
     """
-    return confirm_upload(db, user, req, get_settings(), storage)
+    response = confirm_upload(db, user, req, get_settings(), storage)
+    db.commit()
+    return response

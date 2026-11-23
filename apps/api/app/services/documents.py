@@ -1,3 +1,5 @@
+# docextract-ai/apps/api/app/services/documents.py
+
 """The two-step upload flow: mint a signed URL, then confirm the object.
 
 Why two steps instead of one multipart POST to the API: file bytes never
@@ -188,6 +190,20 @@ def confirm_upload(
     )
     db.add(document)
     db.flush()
+
+    # Enqueue the extraction job in the same transaction as the document
+    # row. The worker polls extraction_jobs for claimable work; without
+    # this call the document would sit in UPLOADED forever and no
+    # mock-provider fields would ever populate the review screen.
+    from app.services.jobs import create_extraction_job
+
+    create_extraction_job(
+        db=db,
+        user=user,
+        document_id=str(document.id),
+        idempotency_key=str(document.id),
+        settings=settings,
+    )
 
     logger.info(
         "document_confirmed",

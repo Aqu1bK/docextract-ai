@@ -1,3 +1,5 @@
+# docextract-ai/apps/api/app/services/jobs.py
+
 """Extraction job creation: enqueue a document's extraction run.
 
 The queue's intake gate. One function decides whether a document gets a

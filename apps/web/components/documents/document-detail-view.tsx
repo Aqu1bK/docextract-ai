@@ -9,7 +9,7 @@ import { DocumentActions } from '@/components/review/document-actions';
 import { FieldList } from '@/components/review/field-list';
 import { ExportPanel } from '@/components/export/export-panel';
 import { JobStatusTab } from '@/components/jobs/job-status-tab';
-import { PdfViewer } from '@/components/pdf/pdf-viewer';
+import dynamic from 'next/dynamic';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { formatBytes } from '@/components/documents/document-row';
@@ -32,6 +32,16 @@ import { useDocumentDownloadUrl } from '@/lib/queries';
  * read) so the viewer re-renders when a refreshed URL arrives. Until
  * then the pane holds its loading frame.
  */
+
+const PdfViewer = dynamic(
+  () => import('@/components/pdf/pdf-viewer').then((m) => m.PdfViewer),
+  {
+    ssr: false,
+    loading: () => <div className="h-96 border border-rule bg-paper-muted" aria-busy="true" />,
+  },
+);
+
+
 const TABS = [
   { key: 'fields', label: 'Fields' },
   { key: 'audit', label: 'Audit' },

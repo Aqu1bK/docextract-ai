@@ -173,7 +173,11 @@ class TestConfirmEndpoint:
         resp = flow.run(build_pdf(1), email="c1@t.dev", org_slug="confirm-org")
         assert resp.status_code == 201
         body = resp.json()
-        assert body["document"]["status"] == "uploaded"
+        # Phase 7+: confirm enqueues an extraction job in the same transaction
+        # (see services.jobs.create_extraction_job), which transitions the
+        # document from UPLOADED to QUEUED. A confirmed upload is immediately
+        # queued — there is no "upload exists but no job was created" state.
+        assert body["document"]["status"] == "queued"
         assert body["document"]["page_count"] == 1
         assert body["document"]["sha256"] is not None
         assert body["duplicate_of_document_id"] is None
