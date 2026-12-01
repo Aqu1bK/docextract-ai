@@ -1,0 +1,162 @@
+# DocExtract AI — Local Docker Mode (Phase 10)
+# Storage backend: SeaweedFS (S3-compatible, Apache 2.0)
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: docextract
+      POSTGRES_USER: docextract
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localdev}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docextract"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ─── S3 Storage: SeaweedFS (replaces MinIO) ──────────────────────────
+  #
+  # SeaweedFS is an Apache 2.0 S3-compatible object storage system.
+  # We run it in combined "server" mode (master + volume + filer + S3
+  # gateway in one process) for single-node dev stack simplicity.
+  #
+  # The S3 gateway listens on internal port 8333, published as host 9000
+  # to match the original MinIO port mapping.
+  s3:
+    image: chrislusf/seaweedfs:latest
+    command: >
+      server
+      -s3
+      -ip=s3
+      -dir=/data
+      -s3.port=8333
+      -s3.config=/etc/seaweedfs/s3.json
+    ports:
+      - "9000:8333"
+    volumes:
+      - ./seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
+      - s3data:/data
+    # HEALTHCHECK REMOVED: The s3-init Python script handles the wait logic
+
+  s3-init:
+    image: python:3.12-slim
+    depends_on:
+      s3:
+        condition: service_started
+    command: |
+      sh -c "
+      pip install --no-cache-dir minio &&
+      python3 - <<'PYEOF'
+      import time
+      from minio import Minio
+      from minio.error import S3Error
+
+      client = Minio(
+          's3:8333',
+          access_key='minioadmin',
+          secret_key='minioadmin123',
+          secure=False,
+      )
+
+      for attempt in range(30):
+          try:
+              if not client.bucket_exists('documents'):
+                  client.make_bucket('documents')
+                  print('Created bucket: documents')
+              else:
+                  print('Bucket documents already exists')
+              break
+          except Exception as e:
+              print(f's3-init: waiting for S3 (attempt {attempt + 1}/30): {e}')
+              if attempt == 29:
+                  raise
+              time.sleep(2)
+      print('S3 initialization complete')
+      PYEOF
+      "
+    restart: "no"
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    depends_on:
+      db:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DATABASE_URL: postgresql://docextract:${POSTGRES_PASSWORD:-localdev}@db:5432/docextract
+      STORAGE_PROVIDER: minio
+      MINIO_ENDPOINT: s3:8333
+      MINIO_PUBLIC_ENDPOINT: localhost:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_BUCKET: documents
+      EXTRACTION_MODE: ${EXTRACTION_MODE:-mock}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_VISION_MODEL: ${OPENAI_VISION_MODEL:-gpt-4o}
+      OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-60}
+      MAX_VISION_PAGES: ${MAX_VISION_PAGES:-5}
+      VISION_DPI: ${VISION_DPI:-200}
+      SUPABASE_URL: ${SUPABASE_URL:-http://localhost:9999}
+      SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-super-secret-jwt-token-with-at-least-32-characters-long}
+      JWT_ISSUER: ${SUPABASE_URL:-http://localhost:9999}/auth/v1
+    ports:
+      - "8000:8000"
+    command: >
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+    depends_on:
+      db:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DATABASE_URL: postgresql://docextract:${POSTGRES_PASSWORD:-localdev}@db:5432/docextract
+      STORAGE_PROVIDER: minio
+      MINIO_ENDPOINT: s3:8333
+      MINIO_PUBLIC_ENDPOINT: localhost:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_BUCKET: documents
+      EXTRACTION_MODE: ${EXTRACTION_MODE:-mock}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_VISION_MODEL: ${OPENAI_VISION_MODEL:-gpt-4o}
+      OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-60}
+      MAX_VISION_PAGES: ${MAX_VISION_PAGES:-5}
+      VISION_DPI: ${VISION_DPI:-200}
+      WORKER_POLL_SECONDS: "3"
+      WORKER_ENABLED: "true"
+
+  web:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+        NEXT_PUBLIC_SUPABASE_URL: ${SUPABASE_URL:-http://localhost:9999}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.placeholder}
+    environment:
+      # Server-side SSR: Docker-internal URL to reach the API container
+      API_URL: http://api:8000/api/v1
+    depends_on:
+      - api
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata:
+  s3data:

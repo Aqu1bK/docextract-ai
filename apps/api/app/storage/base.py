@@ -1,12 +1,14 @@
-"""The storage provider contract: four operations, nothing more.
+# docextract-ai/apps/api/app/storage/base.py
+
+"""The storage provider contract: five operations, nothing more.
 
 Why an interface instead of calling a specific SDK: the same API must run
 against Supabase Storage on the hosted demo and MinIO in Local Docker Mode,
 and the test suite must run against neither (a fake). A narrow abstract base
-class pinned to exactly these four operations keeps every backend
+class pinned to exactly these operations keeps every backend
 interchangeable: call sites depend on ``StorageProvider``, the factory picks
 the implementation from ``STORAGE_PROVIDER``, and no business code imports an
-SDK. Adding a fifth method to the interface means implementing it in every
+SDK. Adding a sixth method to the interface means implementing it in every
 provider — which is the point: the surface stays small on purpose.
 """
 
@@ -44,7 +46,7 @@ class StorageObjectMeta:
 
 
 class StorageProvider(ABC):
-    """Four-operation contract every storage backend must implement."""
+    """Five-operation contract every storage backend must implement."""
 
     @abstractmethod
     def create_upload_url(self, storage_path: str, content_type: str) -> SignedUpload:
@@ -61,3 +63,12 @@ class StorageProvider(ABC):
     @abstractmethod
     def delete_file(self, storage_path: str) -> None:
         """Remove the object; absence is not an error."""
+
+    @abstractmethod
+    def upload_bytes(self, storage_path: str, data: bytes, content_type: str) -> None:
+        """Upload raw bytes directly to the storage backend.
+
+        Used for server-side generated files (like exports) where the
+        backend already holds the data in memory and does not need a
+        presigned URL for a client to upload.
+        """

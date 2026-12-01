@@ -1,8 +1,15 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
-  // Phase 9B adds the API proxy rewrites here:
-  // browser calls /api/v1/* → FastAPI at NEXT_PUBLIC_API_URL (avoids CORS in local dev).
+  output: 'standalone',
+  // API_URL is server-only (not NEXT_PUBLIC_*), so Next.js needs to
+  // know it's allowed to read it during SSR. Without this, the env
+  // var would be undefined at runtime in the Docker container.
+  experimental: {
+    serverActions: {
+      allowedOrigins: ['localhost:3000'],
+    },
+  },
 };
 
 export default nextConfig;

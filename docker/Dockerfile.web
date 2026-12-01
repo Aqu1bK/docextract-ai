@@ -1,0 +1,75 @@
+# DocExtract AI — web image (Phase 10 Local Docker Mode).
+
+# Stage 1: Dependencies
+FROM node:20-alpine AS deps
+WORKDIR /app
+
+# Copy only the web app's package files from the monorepo root
+COPY apps/web/package.json apps/web/package-lock.json ./
+# Removed --only=production so Next.js has access to devDependencies during build
+RUN npm ci && \
+    npm cache clean --force
+
+# Stage 2: Build
+FROM node:20-alpine AS builder
+WORKDIR /app
+
+# Copy dependencies from deps stage
+COPY --from=deps /app/node_modules ./node_modules
+COPY apps/web/package.json apps/web/package-lock.json ./
+
+# Declare build arguments for NEXT_PUBLIC_* variables ONLY.
+# (Next.js inlines these into the browser bundle at BUILD time).
+ARG NEXT_PUBLIC_API_URL
+ARG NEXT_PUBLIC_SUPABASE_URL
+ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
+
+# Set as environment variables so Next.js can access them during build
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
+    NEXT_PUBLIC_SUPABASE_URL=$NEXT_PUBLIC_SUPABASE_URL \
+    NEXT_PUBLIC_SUPABASE_ANON_KEY=$NEXT_PUBLIC_SUPABASE_ANON_KEY \
+    NODE_ENV=production
+
+# Copy the web app source code from the monorepo root
+COPY apps/web/ .
+RUN npm run build
+
+# Stage 3: Production runtime
+FROM node:20-alpine AS runner
+
+LABEL maintainer="DocExtract AI Team" \
+      org.opencontainers.image.title="DocExtract AI Web" \
+      org.opencontainers.image.description="Document extraction web interface" \
+      org.opencontainers.image.version="1.0.0"
+
+WORKDIR /app
+
+# Create non-root user for security
+RUN addgroup --system --gid 1001 nodejs && \
+    adduser --system --uid 1001 nextjs
+
+# Copy standalone build output
+COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
+
+# Set runtime environment variables
+ENV NODE_ENV=production \
+    HOSTNAME="0.0.0.0" \
+    PORT=3000
+
+# Note: API_URL is NOT set here. It is injected at runtime via 
+# the `environment` block in docker-compose.yml so Next.js Server 
+# Components can read it from process.env.API_URL.
+
+# Switch to non-root user
+USER nextjs
+
+EXPOSE 3000
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+    CMD node -e "require('http').get('http://localhost:3000/api/health', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"
+
+# Start the application
+CMD ["node", "server.js"]

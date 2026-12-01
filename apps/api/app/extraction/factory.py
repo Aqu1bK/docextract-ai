@@ -8,7 +8,11 @@ no endpoints — the Phase 7 worker calls it directly when a job is claimed.
 
 The mock is returned without arguments and the Light Parser without I/O
 at construction time; both defer any real work to ``extract`` so building
-a provider is always cheap and side-effect free.
+a provider is always cheap and side-effect free. The Phase 10 Vision
+provider follows the same rule: constructing ``OpenAIVisionProvider``
+validates nothing and touches no network — the config validator's
+``EXTRACTION_MODE=vision`` + ``OPENAI_API_KEY`` check has already run by
+the time a process can call this factory at all.
 """
 
 from app.config import get_settings
@@ -33,4 +37,8 @@ def get_extraction_provider() -> ExtractionProvider:
         from app.extraction.light_parser_provider import LightParserProvider
 
         return LightParserProvider()
+    if mode == "vision":
+        from app.extraction.openai_vision_provider import OpenAIVisionProvider
+
+        return OpenAIVisionProvider()
     raise InternalErrorException(details={"extraction_mode": mode})

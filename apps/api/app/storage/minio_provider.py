@@ -1,3 +1,5 @@
+# docextract-ai/apps/api/app/storage/minio_provider.py
+
 """MinIO backend for Local Docker Mode, built on the official minio SDK.
 
 Used only when ``STORAGE_PROVIDER=minio`` (Local Docker Mode, Phase 10),
@@ -15,7 +17,10 @@ minio 7.2.20:
 - ``get_object`` — response whose ``.read()`` yields bytes, then
   ``.release_conn()`` and ``.close()`` return the connection to the pool.
 - ``remove_object`` — idempotent delete for our purposes.
+- ``put_object`` — direct server-side upload of in-memory bytes.
 """
+
+from io import BytesIO
 
 import structlog
 from minio import Minio
@@ -26,12 +31,27 @@ from app.storage.base import SignedUpload, StorageObjectMeta, StorageProvider
 
 logger = structlog.get_logger(__name__)
 
+# SeaweedFS and MinIO default to the "us-east-1" region. Defining this 
+# constant and passing it to the client prevents the SDK from making a 
+# live network request (``GET /bucket?location=``) to discover the region 
+# when generating presigned URLs.
+S3_REGION = "us-east-1"
+
 
 class MinIOStorageProvider(StorageProvider):
     """StorageProvider backed by a private MinIO bucket (Local Docker Mode)."""
 
     def __init__(self) -> None:
-        """Build the Minio client from MINIO_* settings.
+        """Build the Minio clients from MINIO_* settings.
+
+        Uses the "Split-Brain" client pattern to solve the Docker networking
+        paradox: the internal client uses the Docker network name (e.g.
+        ``s3:8333``) for actual file operations, while the public client
+        uses the host-mapped port (e.g. ``localhost:9000``) strictly to
+        generate presigned URLs. Generating a signature is pure cryptography
+        and requires no live network connection, allowing the browser to
+        upload directly to the published port while the worker downloads
+        via the internal network.
 
         ``secure=False`` is deliberate: the Compose network serves plain
         HTTP on localhost; TLS is a Phase 11 hosting concern, not a
@@ -39,21 +59,33 @@ class MinIOStorageProvider(StorageProvider):
         """
         settings = get_settings()
         self._bucket = settings.MINIO_BUCKET
-        self._client = Minio(
+        
+        # Internal Client: Container-to-container traffic (verify, download, delete, server-side upload)
+        self._internal_client = Minio(
             endpoint=settings.MINIO_ENDPOINT,
             access_key=settings.MINIO_ACCESS_KEY,
             secret_key=settings.MINIO_SECRET_KEY,
             secure=False,
+            region=S3_REGION,
+        )
+        
+        # Public Client: Browser-facing traffic (presigned URL generation only)
+        self._public_client = Minio(
+            endpoint=settings.MINIO_PUBLIC_ENDPOINT,
+            access_key=settings.MINIO_ACCESS_KEY,
+            secret_key=settings.MINIO_SECRET_KEY,
+            secure=False,
+            region=S3_REGION,
         )
 
     def create_upload_url(self, storage_path: str, content_type: str) -> SignedUpload:
-        """Presign a PUT URL; the client uploads with the declared type.
+        """Presign a PUT URL using the public client; the browser uploads with the declared type.
 
         The presigned URL embeds the bucket, object, and expiry in its
         signature; ``Content-Type`` rides as a request header the client
         must send, exactly as with the Supabase backend.
         """
-        url = self._client.presigned_put_object(self._bucket, storage_path)
+        url = self._public_client.presigned_put_object(self._bucket, storage_path)
         return SignedUpload(
             url=url,
             method="PUT",
@@ -65,14 +97,14 @@ class MinIOStorageProvider(StorageProvider):
         )
 
     def verify_file(self, storage_path: str) -> StorageObjectMeta | None:
-        """Return object metadata, or None when the object is absent.
+        """Return object metadata via the internal client, or None when absent.
 
         ``stat_object`` raising ``S3Error`` with code ``NoSuchKey`` is the
         documented 404 mapping for a missing object; any other S3Error
         propagates as a real storage failure.
         """
         try:
-            stat = self._client.stat_object(self._bucket, storage_path)
+            stat = self._internal_client.stat_object(self._bucket, storage_path)
         except S3Error as exc:
             if exc.code == "NoSuchKey":
                 return None
@@ -85,14 +117,14 @@ class MinIOStorageProvider(StorageProvider):
         )
 
     def download_file(self, storage_path: str) -> bytes:
-        """Return the object's full bytes, releasing the connection after.
+        """Return the object's full bytes via the internal client, releasing the connection after.
 
         ``read`` then ``release_conn`` then ``close`` is the documented
         urllib3-style lifecycle for the minio response: without
         ``release_conn`` the pooled connection stays checked out until
         garbage collection and long runs starve the pool.
         """
-        response = self._client.get_object(self._bucket, storage_path)
+        response = self._internal_client.get_object(self._bucket, storage_path)
         try:
             return response.read()
         finally:
@@ -100,6 +132,20 @@ class MinIOStorageProvider(StorageProvider):
             response.close()
 
     def delete_file(self, storage_path: str) -> None:
-        """Remove the object; S3 delete of an absent object is not an error."""
-        self._client.remove_object(self._bucket, storage_path)
+        """Remove the object via the internal client; S3 delete of an absent object is not an error."""
+        self._internal_client.remove_object(self._bucket, storage_path)
         logger.info("storage_object_deleted", storage_path=storage_path)
+
+    def upload_bytes(self, storage_path: str, data: bytes, content_type: str) -> None:
+        """Upload raw bytes directly to MinIO using the internal client.
+
+        Bypasses presigned URLs entirely because the backend already has
+        the bytes in memory and direct network access to the internal S3 endpoint.
+        """
+        self._internal_client.put_object(
+            self._bucket,
+            storage_path,
+            data=BytesIO(data),
+            length=len(data),
+            content_type=content_type,
+        )

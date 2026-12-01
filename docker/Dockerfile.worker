@@ -1,0 +1,39 @@
+# DocExtract AI — worker image (Phase 10 Local Docker Mode).
+#
+# Same two-stage layout as Dockerfile.api (the worker runs the same
+# Python code, so it needs the same builder); the only difference is
+# the entrypoint: this image boots the polling worker loop instead of
+# uvicorn, which is what turns the uploaded PDF into an extraction
+# while the API serves requests.
+
+# ─── Stage 1: Builder ────────────────────────────────────────────
+FROM python:3.12-slim AS builder
+
+WORKDIR /build
+
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY apps/api/pyproject.toml .
+RUN pip install --no-cache-dir --prefix=/install .
+
+COPY apps/api/ .
+RUN pip install --no-cache-dir --prefix=/install .
+
+# ─── Stage 2: Runtime ────────────────────────────────────────────
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# Runtime system deps: poppler-utils for pdf2image, libpq for psycopg
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    poppler-utils libpq5 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy installed Python packages from builder
+COPY --from=builder /install /usr/local
+
+# Copy application source
+COPY apps/api/ .
+
+CMD ["python", "-m", "app.workers.runner"]

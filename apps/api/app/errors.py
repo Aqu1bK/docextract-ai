@@ -161,6 +161,25 @@ class ErrorResponse(BaseModel):
     error: ErrorBody
 
 
+class RateLimitedException(RateLimitException):
+    """The Vision LLM provider rate-limited the request (Phase 10).
+
+    An alias of :class:`RateLimitException` (same 429/RATE_LIMITED
+    envelope) under the name the Vision provider reads: the LLM hitting
+    OpenAI's rate limit and a client hammering our API are the same
+    HTTP answer, so they share one error class rather than duplicating
+    the status and code pair.
+    """
+
+
+class LLMTimeoutException(AppException):
+    """The Vision LLM did not respond within the configured timeout."""
+
+    status_code = 504
+    code = "LLM_TIMEOUT"
+    message = "The extraction model took too long to respond."
+
+
 class ExtractionProviderException(AppException):
     """The extraction provider failed while processing a document."""
 

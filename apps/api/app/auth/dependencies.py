@@ -1,3 +1,5 @@
+# docextract-ai/apps/api/app/auth/dependencies.py
+
 """FastAPI dependencies for authentication and authorization.
 
 FastAPI dependencies are the right shape for auth because they compose:

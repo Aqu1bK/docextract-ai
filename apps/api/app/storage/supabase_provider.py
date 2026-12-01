@@ -16,10 +16,11 @@ SDK surface used here was confirmed against installed storage3 2.34.1:
   file as a multipart part carrying ``Content-Type``; we mirror exactly
   that verb and header into ``SignedUpload`` so any HTTP client can replay
   the upload verbatim.
+- ``upload(path, file, file_options)`` — direct server-side upload of in-memory bytes.
 - ``info(path)`` — object metadata (size, mimetype); 404 means absent.
 - ``download(path)`` — full object bytes; ``remove(paths)`` — delete.
 
-The bucket is PRIVATE: signed URLs are the only door, and every SDK call
+The bucket is PRIVATE: signed URLs are the only door for clients, and every SDK call
 carries the service role key server-side. The service role key must NEVER
 reach the frontend — it bypasses all row-level security on the project.
 """
@@ -135,3 +136,15 @@ class SupabaseStorageProvider(StorageProvider):
         """Remove the object; deleting an absent object is not an error."""
         self._client.from_(self._bucket_id).remove([storage_path])
         logger.info("storage_object_deleted", storage_path=storage_path)
+
+    def upload_bytes(self, storage_path: str, data: bytes, content_type: str) -> None:
+        """Upload raw bytes directly to Supabase Storage.
+
+        Bypasses presigned URLs entirely because the backend already has
+        the bytes in memory and the service-role key for direct writes.
+        """
+        self._client.from_(self._bucket_id).upload(
+            path=storage_path,
+            file=data,
+            file_options={"content-type": content_type, "upsert": "true"},
+        )

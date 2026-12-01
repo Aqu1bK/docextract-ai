@@ -1,3 +1,5 @@
+// docextract-ai/apps/web/lib/env.ts
+
 import { z } from 'zod';
 
 /**
@@ -16,6 +18,13 @@ import { z } from 'zod';
  * refresh, API client tokens), so a missing Supabase config is a broken
  * product, not a degraded one. The old `|| null` fallbacks are gone with
  * them.
+ *
+ * Phase 10 adds API_URL (server-only, optional) for Docker networking:
+ * inside a Docker Compose stack, server-side rendering (SSR) runs in the
+ * web container and needs to reach the api container via its internal
+ * hostname (e.g. http://api:8000/api/v1), while the browser still uses
+ * the public URL (e.g. http://localhost:8000/api/v1). apiBaseUrl below
+ * picks the right one based on execution context.
  */
 const envSchema = z.object({
   NEXT_PUBLIC_API_URL: z
@@ -31,9 +40,13 @@ const envSchema = z.object({
     .string()
     .regex(/^(true|false)$/, 'NEXT_PUBLIC_DEMO_MODE must be "true" or "false"')
     .default('false'),
+  // Server-only: Docker internal network URL (web container → api container).
+  // Optional because it's only needed in Docker; local dev without Docker
+  // falls back to NEXT_PUBLIC_API_URL for both contexts.
+  API_URL: z.string().url().optional(),
 });
 
-/** The raw, Zod-validated NEXT_PUBLIC_* shape (the pre-9B access surface). */
+/** The raw, Zod-validated environment shape. */
 type PublicEnv = z.infer<typeof envSchema>;
 
 /**
@@ -48,6 +61,7 @@ function parsePublicEnv(): PublicEnv {
     NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
     NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
     NEXT_PUBLIC_DEMO_MODE: process.env.NEXT_PUBLIC_DEMO_MODE,
+    API_URL: process.env.API_URL,
   });
 
   if (!parsed.success) {
@@ -65,17 +79,24 @@ const parsedEnv = parsePublicEnv();
 /**
  * Reconciled env access — raw Zod values + derived short-names.
  *
- * `supabaseUrl` / `supabaseAnonKey` / `apiBaseUrl` are the short names
- * consumed by lib/api.ts, lib/supabase-browser.ts, and
- * lib/supabase-server.ts; the NEXT_PUBLIC_* keys are the authoritative
- * values validated by the Zod schema.
+ * `apiBaseUrl` is the critical derived value: it picks the server-side
+ * Docker URL (API_URL) during SSR and API routes, and the client-side
+ * public URL (NEXT_PUBLIC_API_URL) in the browser. This is how a single
+ * Next.js app can talk to the API correctly from both contexts when
+ * running inside Docker Compose.
  *
- * Supabase fields may be undefined in 9A (optional during early dev);
- * the short-names mirror that optionality rather than lying with `!`.
+ * `supabaseUrl` / `supabaseAnonKey` are the short names consumed by
+ * lib/supabase-browser.ts and lib/supabase-server.ts.
  */
 export const env = {
   ...parsedEnv,
-  apiBaseUrl: parsedEnv.NEXT_PUBLIC_API_URL,
+  // Server-side (SSR, API routes, server components): use Docker internal
+  // URL if available, otherwise fall back to the public URL.
+  // Client-side (browser): always use NEXT_PUBLIC_API_URL.
+  apiBaseUrl:
+    typeof window === 'undefined'
+      ? (parsedEnv.API_URL ?? parsedEnv.NEXT_PUBLIC_API_URL)
+      : parsedEnv.NEXT_PUBLIC_API_URL,
   supabaseUrl: parsedEnv.NEXT_PUBLIC_SUPABASE_URL,
   supabaseAnonKey: parsedEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY,
   /** Parsed boolean — true when the demo banner should render. */

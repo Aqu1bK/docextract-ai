@@ -16,6 +16,7 @@ that mutates the environment must clear the cache
 
 from functools import lru_cache
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,7 +34,7 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     APP_VERSION: str = "0.1.0"
     API_V1_STR: str = "/api/v1"
-    ALLOWED_ORIGINS: list[str] = ["http://localhost:3000"]
+    ALLOWED_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:3001"]
     LOG_LEVEL: str = "INFO"
 
     # No default on purpose: a missing DATABASE_URL must fail at startup
@@ -50,6 +51,11 @@ class Settings(BaseSettings):
     STORAGE_PROVIDER: str = "supabase"
     STORAGE_BUCKET: str = "documents"
     MINIO_ENDPOINT: str = "localhost:9000"
+    # MINIO_PUBLIC_ENDPOINT solves the Docker networking paradox: the 
+    # internal endpoint (s3:8333) is used for container-to-container 
+    # traffic, while the public endpoint (localhost:9000) is strictly 
+    # for generating browser-facing presigned URLs.
+    MINIO_PUBLIC_ENDPOINT: str = "localhost:9000"
     MINIO_ACCESS_KEY: str = ""
     MINIO_SECRET_KEY: str = ""
     MINIO_BUCKET: str = "documents"
@@ -63,9 +69,19 @@ class Settings(BaseSettings):
 
     # Extraction backend selection. The string is what the extraction
     # factory reads: "mock" on the hosted demo, "light_parser" when cost
-    # control matters, "vision_llm" from Phase 10 — a configuration
-    # change, not a code change (same seam as STORAGE_PROVIDER).
+    # control matters, "vision" from Phase 10 — a configuration change,
+    # not a code change (same seam as STORAGE_PROVIDER).
     EXTRACTION_MODE: str = "mock"
+
+    # Vision LLM settings (Phase 10). Only required when EXTRACTION_MODE=vision.
+    # OPENAI_API_KEY is intentionally empty-string default so mock/light_parser
+    # modes never fail validation; the model_validator below fails fast when
+    # vision mode is selected without a key.
+    OPENAI_API_KEY: str = ""
+    OPENAI_VISION_MODEL: str = "gpt-4o"
+    OPENAI_TIMEOUT_SECONDS: int = 60
+    MAX_VISION_PAGES: int = 5
+    VISION_DPI: int = 200
 
     # Confidence floor for review routing: a field scoring below this
     # value routes its document to needs_review (Phase 7 worker rule;
@@ -101,6 +117,22 @@ class Settings(BaseSettings):
     # If empty, the issuer defaults to SUPABASE_URL + "/auth/v1" (the
     # GoTrue endpoint Supabase puts in the token's iss claim).
     JWT_ISSUER: str = ""
+
+    @model_validator(mode="after")
+    def _check_vision_requires_key(self) -> "Settings":
+        """Fail fast when vision mode lacks its OpenAI credential.
+
+        A vision-mode process without a key would otherwise boot, accept
+        uploads, and fail on the first extraction with a 401 the worker
+        retries uselessly — worse than refusing to start. Mock and
+        light_parser modes are unaffected (empty-key default).
+        """
+        if self.EXTRACTION_MODE == "vision" and not self.OPENAI_API_KEY:
+            raise ValueError(
+                "OPENAI_API_KEY is required when EXTRACTION_MODE=vision. "
+                "Set it in your environment or .env file."
+            )
+        return self
 
     @property
     def jwt_issuer(self) -> str:

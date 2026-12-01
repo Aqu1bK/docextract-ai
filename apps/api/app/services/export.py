@@ -1,3 +1,5 @@
+# docextract-ai/apps/api/app/services/export.py
+
 """Export service: turn an approved document into a deliverable file.
 
 Only approved data leaves the platform: a document must carry
@@ -6,12 +8,12 @@ human endorsed (accepted or corrected) make it into the payload — pending
 and rejected fields are held back by design, because export is the moment
 the data stops being "our working copy" and becomes the customer's record.
 
-Writing the file reuses the same two-step upload contract the client used
-for the original PDF: the service mints a signed upload URL from the
-storage provider and performs the PUT itself (``httpx`` is already a
-dependency via storage3). The API server therefore never needs a fifth
-"server-side write" storage method, and exports follow the identical path,
-permissions, and audit surface as every other byte written to the bucket.
+Writing the file uses the storage provider's direct upload method: the
+service passes the in-memory bytes to the provider, which writes them to
+the bucket using its authenticated backend client. The API server therefore
+never needs a presigned URL for its own writes, and exports follow the
+identical path, permissions, and audit surface as every other byte written
+to the bucket.
 """
 
 import csv
@@ -20,7 +22,6 @@ import io
 import json
 from typing import Any
 
-import httpx
 import structlog
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -146,16 +147,13 @@ def _build_csv_payload(fields: list[ExtractedField]) -> str:
 def _upload_export_bytes(
     storage: StorageProvider, storage_path: str, data: bytes, content_type: str
 ) -> None:
-    """Write export bytes to the bucket through the signed-URL contract.
+    """Write export bytes to the bucket through the storage provider.
 
-    Reusing the client upload path (mint URL, then PUT the bytes) keeps the
-    storage interface at its four documented operations: no server-side
-    write method exists, and adding one would mean changing every provider.
+    Replaced the old httpx + presigned URL approach. The backend does not
+    need a presigned URL to upload data it already holds in memory; it
+    uses the provider's direct upload method instead.
     """
-    signed = storage.create_upload_url(storage_path, content_type)
-    headers = dict(signed.headers)
-    response = httpx.request(signed.method, signed.url, content=data, headers=headers, timeout=30.0)
-    response.raise_for_status()
+    storage.upload_bytes(storage_path, data, content_type)
 
 
 def generate_export(
@@ -178,7 +176,7 @@ def generate_export(
         user: The user requesting the export.
         document_id: The document to export.
         format: ``json`` or ``csv``.
-        storage: The storage provider (writes via signed upload URL).
+        storage: The storage provider (writes via direct upload method).
 
     Returns:
         The completed Export row.
