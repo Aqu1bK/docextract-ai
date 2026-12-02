@@ -31,9 +31,9 @@ from app.storage.base import SignedUpload, StorageObjectMeta, StorageProvider
 
 logger = structlog.get_logger(__name__)
 
-# SeaweedFS and MinIO default to the "us-east-1" region. Defining this 
-# constant and passing it to the client prevents the SDK from making a 
-# live network request (``GET /bucket?location=``) to discover the region 
+# SeaweedFS and MinIO default to the "us-east-1" region. Defining this
+# constant and passing it to the client prevents the SDK from making a
+# live network request (``GET /bucket?location=``) to discover the region
 # when generating presigned URLs.
 S3_REGION = "us-east-1"
 
@@ -59,8 +59,9 @@ class MinIOStorageProvider(StorageProvider):
         """
         settings = get_settings()
         self._bucket = settings.MINIO_BUCKET
-        
-        # Internal Client: Container-to-container traffic (verify, download, delete, server-side upload)
+
+        # Internal Client: Container-to-container traffic
+        # (verify, download, delete, server-side upload)
         self._internal_client = Minio(
             endpoint=settings.MINIO_ENDPOINT,
             access_key=settings.MINIO_ACCESS_KEY,
@@ -68,7 +69,7 @@ class MinIOStorageProvider(StorageProvider):
             secure=False,
             region=S3_REGION,
         )
-        
+
         # Public Client: Browser-facing traffic (presigned URL generation only)
         self._public_client = Minio(
             endpoint=settings.MINIO_PUBLIC_ENDPOINT,
@@ -132,7 +133,10 @@ class MinIOStorageProvider(StorageProvider):
             response.close()
 
     def delete_file(self, storage_path: str) -> None:
-        """Remove the object via the internal client; S3 delete of an absent object is not an error."""
+        """Remove the object via the internal client.
+
+        S3 delete of an absent object is not an error.
+        """
         self._internal_client.remove_object(self._bucket, storage_path)
         logger.info("storage_object_deleted", storage_path=storage_path)
 

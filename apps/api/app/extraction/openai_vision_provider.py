@@ -210,9 +210,7 @@ class OpenAIVisionProvider(ExtractionProvider):
                 payload = VisionExtractionResponse.model_validate_json(content)
             except ValidationError as exc:
                 validation_error = exc
-                logger.info(
-                    "vision_schema_retry", document_id=document_id, attempt=attempt + 1
-                )
+                logger.info("vision_schema_retry", document_id=document_id, attempt=attempt + 1)
             else:
                 break
         if payload is None:

@@ -39,9 +39,7 @@ class TestVisionModeRequiresKey:
         assert settings.EXTRACTION_MODE == "mock"
         assert settings.OPENAI_API_KEY == ""
 
-    def test_light_parser_mode_does_not_require_key(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_light_parser_mode_does_not_require_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("EXTRACTION_MODE", "light_parser")
         monkeypatch.setenv("OPENAI_API_KEY", "")
         settings = Settings()

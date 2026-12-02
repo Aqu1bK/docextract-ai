@@ -26,7 +26,6 @@ from PIL import Image
 from app.config import get_settings
 from app.errors import ExtractionProviderException, LLMTimeoutException, RateLimitedException
 from app.extraction.factory import get_extraction_provider
-# from app.extraction.openai_vision_provider import OpenAIVisionProvider
 from app.extraction.openai_vision_provider import OpenAIVisionProvider
 
 DOCUMENT_ID = "doc-vision-0001"
@@ -47,6 +46,7 @@ def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
 
 VALID_RESPONSE = {
     "document_type": "invoice",
@@ -245,9 +245,7 @@ class TestErrorMapping:
 
     def test_rate_limit_raises(self, pdf_bytes: bytes) -> None:
         """openai.RateLimitError → RateLimitedException (429 envelope)."""
-        client = fake_openai_client(
-            [make_rate_limit_error()]
-        )
+        client = fake_openai_client([make_rate_limit_error()])
         provider = OpenAIVisionProvider()
         with (
             patch("app.extraction.openai_vision_provider.get_storage") as get_storage,

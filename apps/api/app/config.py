@@ -51,9 +51,9 @@ class Settings(BaseSettings):
     STORAGE_PROVIDER: str = "supabase"
     STORAGE_BUCKET: str = "documents"
     MINIO_ENDPOINT: str = "localhost:9000"
-    # MINIO_PUBLIC_ENDPOINT solves the Docker networking paradox: the 
-    # internal endpoint (s3:8333) is used for container-to-container 
-    # traffic, while the public endpoint (localhost:9000) is strictly 
+    # MINIO_PUBLIC_ENDPOINT solves the Docker networking paradox: the
+    # internal endpoint (s3:8333) is used for container-to-container
+    # traffic, while the public endpoint (localhost:9000) is strictly
     # for generating browser-facing presigned URLs.
     MINIO_PUBLIC_ENDPOINT: str = "localhost:9000"
     MINIO_ACCESS_KEY: str = ""

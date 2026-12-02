@@ -54,45 +54,6 @@ def _fake_bucket(client_with_db) -> FakeStorageProvider:
     return provider
 
 
-@pytest.fixture(autouse=True)
-def _fake_upload_transport(monkeypatch):
-    """Replay the app's export PUT into the fake bucket.
-
-    The export service mints a signed URL and PUTs the export bytes over
-    HTTP (the same contract a client uses to upload a PDF). The fake
-    provider's ``fake://`` URLs are not HTTP-servable — by design, the
-    same reason ``test_documents_upload`` simulates client PUTs with
-    ``put_object`` — so the transport hook intercepts the replayed PUT
-    and lands the bytes in the bucket, exactly as a real backend would.
-    """
-    from tests.fakes import FakeStorageProvider
-
-    def _fake_request(method: str, url: str, **kwargs: object):
-        class _Response:
-            status_code = 200
-
-            def raise_for_status(self) -> None:
-                return None
-
-        # The fake URL is "fake://upload/{storage_path}"; parse the path out.
-        prefix = "fake://upload/"
-        assert url.startswith(prefix), f"unexpected transport URL: {url}"
-        storage_path = url[len(prefix) :]
-        bucket = app_storage_override_instance
-        if isinstance(bucket, FakeStorageProvider):
-            content = kwargs.get("content")
-            headers = kwargs.get("headers") or {}
-            content_type = "application/octet-stream"
-            if isinstance(headers, dict):
-                content_type = str(headers.get("Content-Type", content_type))
-            bucket.put_object(storage_path, content, content_type)
-        return _Response()
-
-    import app.services.export as export_service
-
-    monkeypatch.setattr(export_service.httpx, "request", _fake_request)
-
-
 app_storage_override_instance: FakeStorageProvider | None = None
 
 

@@ -59,3 +59,12 @@ class FakeStorageProvider(StorageProvider):
         """Remove the object; absence is a no-op, like the real bucket."""
         self.objects.pop(storage_path, None)
         self.metas.pop(storage_path, None)
+
+    def upload_bytes(self, storage_path: str, data: bytes, content_type: str) -> None:
+        """Store raw bytes directly in the fake in-memory bucket.
+
+        Delegates to the fake's existing put_object helper to ensure
+        internal state (objects and metadata dictionaries) is updated
+        consistently without duplicating the storage logic.
+        """
+        self.put_object(storage_path, data, content_type)
