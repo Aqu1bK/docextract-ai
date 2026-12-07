@@ -10,10 +10,11 @@ response serializes straight from the ORM row via ``from_attributes``.
 
 import datetime
 import decimal
+import json
 import uuid
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from app.domain.enums import FieldReviewStatus
 
@@ -23,7 +24,10 @@ class FieldOut(BaseModel):
 
     ``original_value_text`` and ``review_status`` together answer the
     reviewer's two questions: what did the machine say, and where does
-    this value stand in the review lifecycle?
+    this value stand in the review lifecycle? ``display_value`` answers
+    the UI's one question — what string do I render? — by coalescing the
+    typed columns, so a value that only exists in ``value_number`` or
+    ``value_date`` is still shown instead of "(no value)".
     """
 
     model_config = ConfigDict(from_attributes=True)
@@ -42,6 +46,28 @@ class FieldOut(BaseModel):
     review_status: FieldReviewStatus
     original_value_text: str | None
     is_required: bool
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def display_value(self) -> str | None:
+        """Coalesce typed columns into a single display string.
+
+        The review UI needs one value to show. This property picks the
+        first non-null typed column and formats it for display: text
+        first (what the reviewer sees/edits), then number (formatted
+        without locale), then date (ISO format), then JSON (serialized).
+        A rejected field (all nulls) returns None, which the UI renders
+        as "(no value)".
+        """
+        if self.value_text is not None:
+            return self.value_text
+        if self.value_number is not None:
+            return str(self.value_number)
+        if self.value_date is not None:
+            return self.value_date.isoformat()
+        if self.value_json is not None:
+            return json.dumps(self.value_json)
+        return None
 
 
 class CorrectFieldRequest(BaseModel):

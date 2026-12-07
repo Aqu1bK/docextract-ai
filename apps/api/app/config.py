@@ -78,6 +78,11 @@ class Settings(BaseSettings):
     # modes never fail validation; the model_validator below fails fast when
     # vision mode is selected without a key.
     OPENAI_API_KEY: str = ""
+    # OpenAI-compatible endpoint (ADR-005): OpenAI, Groq, OpenRouter, or any
+    # other Chat Completions-compatible gateway. Declared explicitly rather
+    # than relying on the SDK's implicit OPENAI_BASE_URL environment read,
+    # so the value flows through this one reviewed configuration surface.
+    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     OPENAI_VISION_MODEL: str = "gpt-4o"
     OPENAI_TIMEOUT_SECONDS: int = 60
     MAX_VISION_PAGES: int = 5

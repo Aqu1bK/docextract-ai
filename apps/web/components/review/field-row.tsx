@@ -57,6 +57,15 @@ const STATUS_VARIANT: Record<string, 'status-pending' | 'status-accepted' | 'sta
   missing: 'status-missing',
 };
 
+/**
+ * `display_value` — the backend-computed coalescence of the typed value
+ * columns (see `FieldOut.display_value`) — is not yet declared on the
+ * shared `FieldRecord` type in `lib/api.ts`. This local view bridges it
+ * the same way `LatestJobView` bridged the job alias fields; remove it
+ * when `lib/api.ts` declares the field.
+ */
+type FieldRecordWithDisplayValue = FieldRecord & { display_value?: string | null };
+
 export function FieldRow({
   field,
   isCorrecting = false,
@@ -66,6 +75,8 @@ export function FieldRow({
   onToggleCorrect,
 }: FieldRowProps) {
   const decided = field.review_status !== 'pending';
+  const displayValue =
+  (field as FieldRecordWithDisplayValue).display_value ?? field.value_text ?? null;
 
   return (
     <div className="border-b border-rule px-3 py-4 last:border-b-0">
@@ -84,8 +95,8 @@ export function FieldRow({
             {field.is_required ? <Badge variant="outline">required</Badge> : null}
           </div>
 
-          <div className="mt-2 truncate font-mono text-sm text-ink" title={field.value_text ?? undefined}>
-            {field.value_text ?? <span className="text-ink-muted">(no value)</span>}
+          <div className="mt-2 truncate font-mono text-sm text-ink" title={displayValue ?? undefined}>
+            {displayValue ?? <span className="text-ink-muted">(no value)</span>}
           </div>
 
           {field.original_value_text !== null ? (

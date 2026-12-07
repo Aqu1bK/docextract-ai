@@ -1,3 +1,5 @@
+# docextract-ai/apps/api/app/extraction/factory.py
+
 """Extraction provider selection: one function, driven by one env var.
 
 Mirrors the storage factory seam from Phase 5 on purpose: ``EXTRACTION_MODE``

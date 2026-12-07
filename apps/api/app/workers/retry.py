@@ -1,3 +1,5 @@
+# docextract-ai/apps/api/app/workers/retry.py
+
 """Retry policy: classify errors, then schedule or dead-letter.
 
 The queue's promise to its users is "at least one honest attempt, no
@@ -14,6 +16,7 @@ need to understand each provider's exception hierarchy.
 """
 
 import datetime
+import json
 import random
 
 import structlog
@@ -198,7 +201,10 @@ def handle_failure(session: Session, job: ExtractionJob, exc: Exception) -> None
     The job row records the stable error code and message (never a
     stack trace — those go to logs), and the document carries the same
     code so a reviewer or client polling either surface sees the same
-    story.
+    story. Provider failures that carry structured details (the
+    Phase 10.5 error envelope) persist them as a JSON string: the
+    ``error_message`` column is Text, not JSONB, so the serialized
+    dict is what travels to the dashboard (ADR-006).
 
     Args:
         session: The worker's session (caller owns commit).
@@ -206,6 +212,10 @@ def handle_failure(session: Session, job: ExtractionJob, exc: Exception) -> None
         exc: The exception (classified here for the code/message).
     """
     _, error_code, error_message = classify_error(exc)
+    if isinstance(exc, ExtractionProviderException) and exc.details:
+        # The structured envelope: sample loc/type/msg, attempt counts —
+        # sanitized upstream, never the document content (NFR-017).
+        error_message = json.dumps(exc.details, default=str)
     job.status = JobStatus.FAILED
     job.failed_at = datetime.datetime.now(tz=datetime.UTC)
     job.error_code = error_code

@@ -21,7 +21,7 @@ docextract-ai/
 │   │   │   │       │   ├── auth.py        # (Phase 4) GET /auth/me
 │   │   │   │       │   ├── audit.py      # (9C) GET /audit/documents/{id}/logs; NEW (9D) GET /audit/logs — org-wide trail, newest-first, all four roles read
 │   │   │   │       │   ├── documents.py   # (Phase 5) upload-url + confirm [confirm now commits + enqueues job]; (9B) GET /documents list; (9C) GET /{id} detail + GET /{id}/download; NEW (9D) GET /summary — GROUP BY status counts for the dashboard
-│   │   │   │       │   ├── export.py      # (Phase 8) create export + list; (9C) GET /documents/{id}/exports/{id}/download; NEW (9D) GET "" — org-wide export register with joined document file name
+│   │   │   │       │   ├── export.py      # (Phase 8) create export + list; (9C) GET /documents/{id}/exports/{id}/download; NEW (9D) GET "" — org-wide export register with joined document file name; UPDATED (post-9D) uses direct upload_bytes instead of httpx+presigned URL
 │   │   │   │       │   ├── extraction.py   # (Phase 7) GET /documents/{document_id}/extraction-status — document status + latest job row for polling clients
 │   │   │   │       │   ├── health.py
 │   │   │   │       │   └── review.py      # (Phase 8) list fields + correct/accept/reject field + approve/reject document; NEW (9D) GET /queue — reviewable documents (needs_review + ready_for_review), newest-first
@@ -49,9 +49,10 @@ docextract-ai/
 │   │   │   │   ├── __init__.py
 │   │   │   │   ├── base.py             # ExtractionProvider ABC (one async method)
 │   │   │   │   ├── confidence.py        # calculate_confidence: source quality × evidence/validation penalties, required-field floor
-│   │   │   │   ├── factory.py           # get_extraction_provider: mock|light_parser from EXTRACTION_MODE
+│   │   │   │   ├── factory.py           # get_extraction_provider: mock|light_parser|vision from EXTRACTION_MODE
 │   │   │   │   ├── light_parser_provider.py  # pypdf text extraction, regex fields, keyword doc-type classifier
-│   │   │   │   └── mock_provider.py    # seeded deterministic invoice fixture
+│   │   │   │   ├── mock_provider.py    # seeded deterministic invoice fixture
+│   │   │   │   └── openai_vision_provider.py  # NEW (Phase 10) GPT-4o Vision extraction with pdf2image+Poppler rendering; UPDATED (ADR-005) capability negotiation (json_schema → json_object → plain JSON) for multi-provider support; UPDATED (ADR-006) tolerant response models (str|float|int|None), required-but-nullable provenance fields with after-validator backfill, ragged table row normalizer (pad/truncate instead of reject), markdown fence stripping, quality gap warnings (vision_confidence_default_used, vision_page_number_missing, vision_evidence_span_missing), structured error envelope on validation failure
 │   │   │   ├── schemas/
 │   │   │   │   ├── __init__.py
 │   │   │   │   ├── audit.py             # (Phase 8) audit-log read models — 9C timeline + 9D org-wide trail both render AuditLogOut rows
@@ -61,7 +62,7 @@ docextract-ai/
 │   │   │   │   ├── export.py            # (Phase 8) ExportCreate (JSON/CSV) + ExportOut (status, row_count, expires_at)
 │   │   │   │   ├── extraction.py        # (Phase 6) DocumentTypePrediction, ExtractedField, ExtractedTable, ExtractionResult; SOURCES/DOCUMENT_TYPES vocabularies
 │   │   │   │   ├── jobs.py              # (Phase 7) ExtractionJobOut + ExtractionStatusResponse — the queue's wire contract (9C Job tab polls it)
-│   │   │   │   ├── review.py            # (Phase 8) field-review + document-approval request/response models
+│   │   │   │   ├── review.py            # (Phase 8) field-review + document-approval request/response models; UPDATED (post-ADR-006) FieldOut gains @computed_field display_value that coalesces typed columns (text > number > date > json) for review UI
 │   │   │   │   └── workspace.py         # NEW (9D) ExportListItemOut (ExportOut + document_id + document_file_name) — the org-wide export register row shape
 │   │   │   ├── services/
 │   │   │   │   ├── __init__.py
@@ -69,7 +70,7 @@ docextract-ai/
 │   │   │   │   ├── audit.py             # (Phase 8) write_audit_log — append-only, no update/delete path (9C/9D audit routers are read-only)
 │   │   │   │   ├── documents.py         # (Phase 5) request_upload_url + confirm_upload — UPDATED (post-9D): confirm_upload now calls create_extraction_job in the same transaction so the worker has work to claim; the endpoint commits (get_db closes without committing)
 │   │   │   │   ├── documents_list.py    # (9B) list_documents — org-scoped WHERE, count + page in one transaction, created_at DESC id DESC
-│   │   │   │   ├── export.py            # (Phase 8) generate_export (accepted/corrected fields only; expires_at = now + RETENTION_DAYS), list_document_exports, failure write-back
+│   │   │   │   ├── export.py            # (Phase 8) generate_export (accepted/corrected fields only; expires_at = now + RETENTION_DAYS), list_document_exports, failure write-back; UPDATED (post-9D) uses storage.upload_bytes instead of httpx+presigned URL
 │   │   │   │   ├── file_validation.py   # magic bytes, encryption, page count (pure)
 │   │   │   │   ├── jobs.py              # (Phase 7) create_extraction_job — idempotent enqueue; sets document.status = QUEUED in the same flush
 │   │   │   │   ├── review.py            # (Phase 8) list_document_fields, correct_field (original_value_text preserved), accept_field, reject_field — SELECT ... FOR UPDATE
@@ -77,26 +78,26 @@ docextract-ai/
 │   │   │   │   └── workspace.py         # NEW (9D) documents_summary (one GROUP BY + Python bucket sums) + list_review_queue (server-side WHERE on REVIEWABLE_STATUSES) + REVIEWABLE_STATUSES / PIPELINE_STATUSES tuples
 │   │   │   ├── storage/                 # (Phase 5) provider abstraction
 │   │   │   │   ├── __init__.py
-│   │   │   │   ├── base.py              # StorageProvider ABC + SignedUpload/StorageObjectMeta — four operations, deliberately no signed read URL (why 9C downloads stream as bytes)
+│   │   │   │   ├── base.py              # StorageProvider ABC + SignedUpload/StorageObjectMeta — UPDATED (post-9D) adds upload_bytes method for direct server-side uploads (no presigned URL needed)
 │   │   │   │   ├── factory.py           # get_storage: supabase|minio from STORAGE_PROVIDER
-│   │   │   │   ├── minio_provider.py   # Local Docker backend (minio SDK 7.2.20) — UPDATED (Phase 10): now talks to SeaweedFS's S3 gateway; same SDK, new target
-│   │   │   │   └── supabase_provider.py # hosted demo backend (storage3 2.34.1)
+│   │   │   │   ├── minio_provider.py   # Local Docker backend (minio SDK 7.2.20) — UPDATED (Phase 10): now talks to SeaweedFS's S3 gateway; same SDK, new target; UPDATED (post-9D) "Split-Brain" client pattern: internal client (s3:8333) for backend ops, public client (localhost:9000) for browser-facing presigned URLs
+│   │   │   │   └── supabase_provider.py # hosted demo backend (storage3 2.34.1); UPDATED (post-9D) implements upload_bytes
 │   │   │   ├── workers/                 # (Phase 7) standalone queue consumer — `python -m app.workers.runner`; imports nothing from FastAPI (ADR-004: the queue is the only integration point)
 │   │   │   │   ├── __init__.py
 │   │   │   │   ├── job_processor.py    # the unit of work: a claimed LEASED job → SUCCEEDED or raise
-│   │   │   │   ├── persistence.py      # ExtractionResult → typed field/table rows + confidence
+│   │   │   │   ├── persistence.py      # ExtractionResult → typed field/table rows + confidence; UPDATED (post-ADR-006) _sanitize_text_value replaces common PDF text layer mojibake (\u0015 → ₹, \u0016 → €, \u0017 → £, \u0018 → $, \u0019 → ¥) before typed routing
 │   │   │   │   ├── retry.py            # error classification → backoff retry or dead-letter FAILED
 │   │   │   │   └── runner.py           # the boring main loop: claim → process → commit → sleep WORKER_POLL_SECONDS
 │   │   │   ├── __init__.py
-│   │   │   ├── config.py               # EXTRACTION_MODE (Phase 6); CONFIDENCE_THRESHOLD + RETENTION_DAYS (Phases 7–8); WORKER_* (Phase 7); UPDATED (9C.1) jwt_jwks_url property ({SUPABASE_URL}/auth/v1/.well-known/jwks.json)
+│   │   │   ├── config.py               # EXTRACTION_MODE (Phase 6); CONFIDENCE_THRESHOLD + RETENTION_DAYS (Phases 7–8); WORKER_* (Phase 7); UPDATED (9C.1) jwt_jwks_url property ({SUPABASE_URL}/auth/v1/.well-known/jwks.json); UPDATED (ADR-005) OPENAI_BASE_URL setting for multi-provider support
 │   │   │   ├── errors.py               # + ExtractionProvider/Confidence exceptions (6); + Job* (7); + APPROVAL_BLOCKED 409 ApprovalBlockedException (8) — 9C's client throws ApiError from these envelopes
 │   │   │   ├── logging_config.py
 │   │   │   ├── main.py
 │   │   │   └── middleware.py
-│   │   ├── tests/                       # 173 tests across 22 modules (postgres:16-backed) — was 159 pre-9D, +14 workspace-surfaces tests
+│   │   ├── tests/                       # 185+ tests across 25+ modules (postgres:16-backed) — was 173 pre-ADR-006, +12 display_value/mojibake tests
 │   │   │   ├── __init__.py
 │   │   │   ├── conftest.py              # app/client + JWT-role fixtures + storage override; job/document/3-fields seeding helper (Phases 7–8); UPDATED (9C.1) ES256 keypair fixture + fake PyJWKClient for asymmetric-path tests
-│   │   │   ├── fakes.py                 # (Phase 5) FakeStorageProvider
+│   │   │   ├── fakes.py                 # (Phase 5) FakeStorageProvider; UPDATED (post-9D) implements upload_bytes
 │   │   │   ├── test_approval_logic.py   # (Phase 8) 7 tests — eligibility, low-confidence pending → 409, required-field block, approve, reject
 │   │   │   ├── test_audit_trail.py      # (Phase 8) 5 tests — review actions logged, append-only immutability, audit trail query
 │   │   │   ├── test_auth.py             # (Phase 4→9C.1) 14 tests — was 10; +4 ES256 asymmetric-path tests (fake JWKS, kid routing, algorithm-confusion rejection, unknown-kid refresh)
@@ -104,24 +105,27 @@ docextract-ai/
 │   │   │   ├── test_documents_list.py   # (9B) 5 tests — org scoping, newest-first paging (distinct timestamps), all-four-roles read, 401 envelope, 422 pagination clamps
 │   │   │   ├── test_documents_upload.py # (Phase 5) 11 end-to-end contract tests — UPDATED (post-9D): happy-path assertion now expects "queued" (confirm enqueues a job in-tx)
 │   │   │   ├── test_error_format.py    # 2 tests
-│   │   │   ├── test_export.py          # (Phase 8) 8 tests — JSON, CSV, accepted/corrected-only, expires_at (+RETENTION_DAYS), list, failure write-back
+│   │   │   ├── test_export.py          # (Phase 8) 8 tests — JSON, CSV, accepted/corrected-only, expires_at (+RETENTION_DAYS), list, failure write-back; UPDATED (post-9D) uses upload_bytes instead of httpx monkeypatch
+│   │   │   ├── test_field_display_value.py  # NEW (post-ADR-006) 5 tests — display_value coalescence order (text > number > date > json), decimal scale preservation, None handling, serialization, corrected-field-wins-text
 │   │   │   ├── test_file_validation.py  # (Phase 5) 7 pure validation tests
 │   │   │   ├── test_health.py           # 2 tests
 │   │   │   ├── test_job_creation.py     # (Phase 7) 5 tests — fresh insert, active-job idempotent return, IntegrityError race
 │   │   │   ├── test_light_parser.py    # (Phase 6) 13 tests, builds real text-bearing PDFs with pypdf
 │   │   │   ├── test_mock_provider.py   # (Phase 6) 10 determinism/fixture tests
+│   │   │   ├── test_mojibake_sanitization.py  # NEW (post-ADR-006) 5 tests — currency symbol repair (₹,€,£,$,¥), numeric routing after repair, non-mojibake passthrough, None handling, mixed content
 │   │   │   ├── test_retry_policy.py    # (Phase 7) 12 tests — classification, backoff, dead-lettering
 │   │   │   ├── test_review_fields.py   # (Phase 8) 8 tests — list, correct+original preserved, accept, reject, RBAC write-gate, concurrent edit lock, status transitions
 │   │   │   ├── test_review_surface.py  # (9C) 6 tests — document detail read, source download, audit list, export download bytes + headers, org scoping, 401 envelope
 │   │   │   ├── test_schema.py           # 9 tests
 │   │   │   ├── test_seed.py             # 5 tests
 │   │   │   ├── test_usage_limits.py    # (Phase 5) 5 quota tests
+│   │   │   ├── test_vision_provider.py  # (Phase 10) 11 tests — provider construction, capability negotiation (json_schema → json_object → plain), base_url configuration, quality gap warnings, tolerant models, row normalizer, fence stripping; UPDATED (ADR-005, ADR-006) with 43 tests total
 │   │   │   ├── test_worker.py           # (Phase 7) 7 tests — claim, process, persist, status transitions
 │   │   │   ├── test_worker_concurrency.py # (Phase 7) 2 tests — SKIP LOCKED claiming
 │   │   │   └── test_workspace_surfaces.py # NEW (9D) 14 tests — summary counts + foreign-org absence + empty-org zeros; queue only-reviewable + org-scoped + empty; org exports joined name + org-scoping + empty; org audit newest-first + org-scoped + empty; 4-way parametrized unauthenticated-401
 │   │   ├── alembic.ini
 │   │   └── pyproject.toml              # UPDATED (9C.1) pinned pyjwt[crypto]>=2.14 (cryptography extra for ES256/RS256); no other new runtime deps in 9D (read surfaces reuse sqlalchemy/pydantic)
-│   └── web/                             # Next.js 16 + React 19 + Tailwind v4, Ink-on-Paper design system; 9B auth+register+upload; 9C full review screen; 9D four workspace surfaces; post-9D pipeline + PDF-pane + Decimal-wire fixes
+│   └── web/                             # Next.js 16 + React 19 + Tailwind v4, Ink-on-Paper design system; 9B auth+register+upload; 9C full review screen; 9D four workspace surfaces; post-9D pipeline + PDF-pane + Decimal-wire fixes; post-ADR-006 display_value rendering
 │       ├── app/
 │       │   ├── (app)/
 │       │   │   ├── audit/
@@ -195,7 +199,7 @@ docextract-ai/
 │       │   │   ├── correct-field-form.tsx # (9C) react-hook-form inline replacement — optional reason travels to the audit trail verbatim
 │       │   │   ├── document-actions.tsx # (9C) document verdict — client-side blocker preview (same two conditions as the backend's 409), reject with optional reason
 │       │   │   ├── field-list.tsx      # (9C) owns the three field mutations + one correctingFieldId; invalidates fields/document/audit in one sweep
-│       │   │   ├── field-row.tsx      # (9C) one field — mono value, confidence badge (≥0.9/≥0.75), status badge once decided, "machine:" provenance line, Accept/Correct/Reject
+│       │   │   ├── field-row.tsx      # (9C) one field — mono value, confidence badge (≥0.9/≥0.75), status badge once decided, "machine:" provenance line, Accept/Correct/Reject; UPDATED (post-ADR-006) renders field.display_value instead of field.value_text so typed columns (dates, numbers) appear in review UI
 │       │   │   └── review-queue-view.tsx # NEW (9D) reviewer's work queue — table of needs_review/ready_for_review docs (filename link, accent status badge, timestamp); empty state "Queue clear — nothing awaits review" (NOT the register's upload copy); pagination
 │       │   ├── ui/
 │       │   │   ├── badge.tsx           # variants = the domain model: confidence-high/mid/low (font-mono) + status-* mapping FieldReviewStatus
@@ -241,16 +245,18 @@ docextract-ai/
 │   ├── Dockerfile.api                  # NEW (Phase 10) multi-stage Python 3.12 slim build — installs poppler-utils (pdftotext, pdfimages, pdfinfo) + libmagic for file_validation, runs alembic upgrade head then uvicorn
 │   ├── Dockerfile.web                  # NEW (Phase 10) multi-stage Node 20 alpine build — deps / build (next build with NEXT_PUBLIC_* baked as ARGs) / standalone runtime. Labels OCI metadata, runs as nextjs:nodejs (non-root), HEALTHCHECK on /api/health, exposes 3000
 │   ├── Dockerfile.worker               # NEW (Phase 10) mirrors Dockerfile.api minus the uvicorn CMD — runs `python -m app.workers.runner` instead
-│   ├── docker-compose.yml              # NEW (Phase 10) six services: db (postgres:16-alpine, healthy), s3 (chrislusf/seaweedfs:latest, server mode master+volume+filer+S3 on internal 8333 exposed as 9000, no healthcheck — init script waits), s3-init (one-shot python:3.12-slim creating the `documents` bucket via minio SDK with 30-attempt retry), api (builds Dockerfile.api, depends on db+healthy and s3-init+completed), worker (same env, runs the queue consumer), web (builds Dockerfile.web, API_URL=http://api:8000/api/v1 for SSR, NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1 for browser)
+│   ├── docker-compose.yml              # NEW (Phase 10) six services: db (postgres:16-alpine, healthy), s3 (chrislusf/seaweedfs:latest, server mode master+volume+filer+S3 on internal 8333 exposed as 9000, no healthcheck — init script waits), s3-init (one-shot python:3.12-slim creating the `documents` bucket via minio SDK with 30-attempt retry), api (builds Dockerfile.api, depends on db+healthy and s3-init+completed), worker (same env, runs the queue consumer), web (builds Dockerfile.web, API_URL=http://api:8000/api/v1 for SSR, NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1 for browser); UPDATED (ADR-005) passes OPENAI_BASE_URL to api and worker containers
 │   ├── seaweedfs-s3.json              # NEW (Phase 10) SeaweedFS S3 identity config — admin identity with minioadmin credentials and full action set (Admin/Read/Write/List/CreateBucket/DeleteBucket). Mounted read-only into the s3 container.
 │   ├── init-bucket.sh                  # NEW (Phase 10) Python one-shot script that installs the minio SDK, then with 30 retries (2s apart) creates the `documents` bucket idempotently on SeaweedFS at s3:8333. Runs as s3-init container, exits 0 on success.
-│   └── .env                            # NEW (Phase 10, gitignored) — runtime env for docker-compose: real Supabase project credentials (SUPABASE_URL, SUPABASE_JWT_SECRET, SUPABASE_ANON_KEY), POSTGRES_PASSWORD=localdev, MINIO_ROOT_USER/PASSWORD (used by SeaweedFS as S3 access/secret keys), EXTRACTION_MODE=mock. Never committed — holds real secrets.
+│   └── .env                            # NEW (Phase 10, gitignored) — runtime env for docker-compose: real Supabase project credentials (SUPABASE_URL, SUPABASE_JWT_SECRET, SUPABASE_ANON_KEY), POSTGRES_PASSWORD=localdev, MINIO_ROOT_USER/PASSWORD (used by SeaweedFS as S3 access/secret keys), EXTRACTION_MODE=mock, OPENAI_BASE_URL=https://api.openai.com/v1 (or Groq/OpenRouter for multi-provider testing). Never committed — holds real secrets.
 ├── docs/
 │   ├── adr/
 │   │   ├── ADR-001-public-demo-uses-mock-mode.md
 │   │   ├── ADR-002-local-docker-uses-real-vision-llm.md
 │   │   ├── ADR-003-use-pypdf-instead-of-pymupdf.md
-│   │   └── ADR-004-postgres-queue-instead-of-redis.md
+│   │   ├── ADR-004-postgres-queue-instead-of-redis.md
+│   │   ├── ADR-005-openai-compatible-provider-negotiation.md  # NEW (Phase 10) records the decision to implement capability negotiation (json_schema → json_object → plain JSON) for multi-provider Vision LLM support (OpenAI, Groq, OpenRouter) via graceful degradation on HTTP 400
+│   │   └── ADR-006-vision-output-quality-and-observability.md  # NEW (Phase 10) records the decision to harden Vision LLM extraction with tolerant response models, required-but-nullable provenance fields, ragged table row normalization, markdown fence stripping, mojibake sanitization, display_value coalescence, and quality gap warnings
 │   ├── architecture.md
 │   ├── demo-mode-explanation.md
 │   ├── local-docker-mode-explanation.md  # NEW (Phase 10) narrative: the MinIO supply-chain incident of 2026-09-11, why SeaweedFS was chosen, and how the StorageProvider abstraction from Phase 5 made the migration a config change
@@ -258,7 +264,7 @@ docextract-ai/
 │   ├── phase-03-database.md            # (Phase 3) database learning note
 │   ├── phase-04-auth.md                # (Phase 4) auth learning note
 │   ├── phase-05-storage-upload.md      # (Phase 5) storage/upload learning note
-│   ├── phase-plan.md                   # UPDATED (Phase 10) Phases 01–10 Complete; 11–12 Not Started. Phase 10 milestone: full Docker Compose stack with SeaweedFS, working end-to-end pipeline in mock mode
+│   ├── phase-plan.md                   # UPDATED (Phase 10) Phases 01–10 Complete; 11–12 Not Started. Phase 10 milestone: full Docker Compose stack with SeaweedFS, working end-to-end pipeline in mock mode + real Vision mode with multi-provider support and production-grade extraction quality
 │   └── product-contract.md
 ├── scripts/
 │   ├── init_project.ps1
@@ -266,8 +272,8 @@ docextract-ai/
 │   ├── verify_export_roundtrip.py      # (Phase 8) opt-in live round-trip
 │   └── verify_upload_roundtrip.py      # (Phase 5) opt-in live Supabase round-trip
 ├── .editorconfig
-├── .env.example                        # UPDATED (Phase 10) — added DOCKER section documenting docker/.env's required variables (POSTGRES_PASSWORD, MINIO_ROOT_USER/PASSWORD, SUPABASE_URL/JWT_SECRET/ANON_KEY, EXTRACTION_MODE) with sensible defaults
+├── .env.example                        # UPDATED (Phase 10) — added DOCKER section documenting docker/.env's required variables (POSTGRES_PASSWORD, MINIO_ROOT_USER/PASSWORD, SUPABASE_URL/JWT_SECRET/ANON_KEY, EXTRACTION_MODE, OPENAI_BASE_URL with provider recipes) with sensible defaults
 ├── .gitignore                          # UPDATED (Phase 10) added docker/.env (real Supabase credentials live there, never committed); previously + .vercel / .turbo / *.tsbuildinfo / coverage/ (Phase 9A)
 ├── LICENSE
 ├── Makefile                            # install also runs `cd apps/web && npm install`; dual-end lint/format/typecheck/test; dev-web, test-e2e, seed-demo, reset-demo, docker-up/down/clean; UPDATED (Phase 10) docker-up/docker-down targets wrap the new docker/ compose stack
-└── README.md                           # UPDATED (Phase 10) — Local Docker Mode section with one-command startup (`docker compose up --build`), the MinIO → SeaweedFS migration rationale, and the API_URL vs NEXT_PUBLIC_API_URL SSR/browser split
+└── README.md                           # UPDATED (Phase 10) — Local Docker Mode section with one-command startup (`docker compose up --build`), the MinIO → SeaweedFS migration rationale, the API_URL vs NEXT_PUBLIC_API_URL SSR/browser split, and multi-provider Vision LLM support (OpenAI, Groq, OpenRouter)

@@ -1,3 +1,5 @@
+# docextract-ai/apps/api/app/schemas/extraction.py
+
 """Extraction result models: the wire contract of every extraction run.
 
 These Pydantic models are the single shape every provider returns and the
