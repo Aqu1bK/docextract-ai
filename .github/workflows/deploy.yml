@@ -48,20 +48,81 @@ jobs:
       - name: Build API image
         run: docker build -f docker/Dockerfile.api -t docextract-api:ci .
 
+      # Smoke-test the container by importing app.main.
+      #
+      # WHY we pass placeholder env vars here:
+      #
+      # The import chain is: app.main → app.api.v1.router → app.api.v1.endpoints.audit
+      #   → app.auth.dependencies → app.db.session → get_settings() (at import time)
+      #
+      # app/db/session.py calls get_settings() the moment the module is imported
+      # (not inside a function), so Pydantic validates all required fields
+      # (DATABASE_URL, SUPABASE_URL, SUPABASE_JWT_SECRET) during the import.
+      #
+      # Docker containers do NOT inherit the host's environment by default.
+      # Without explicit -e flags, the container sees no env vars, and
+      # Pydantic raises a ValidationError immediately.
+      #
+      # WHY placeholders work:
+      #
+      # This smoke test only imports the app — it never opens a database
+      # connection or makes an HTTP request. Placeholder values satisfy
+      # Pydantic's import-time validation without requiring real credentials.
+      #
+      # WHY we don't weaken the validators:
+      #
+      # Making DATABASE_URL optional in config.py would destroy the fail-fast
+      # guarantee: a misconfigured deployment would boot and then fail on the
+      # first request instead of refusing to start. The placeholder in CI
+      # preserves the production invariant.
       - name: Smoke-test container boot
         run: |
-          docker run --rm --entrypoint sh docextract-api:ci \
+          docker run --rm \
+            -e DATABASE_URL="postgresql://ci:ci@localhost:5432/ci" \
+            -e SUPABASE_URL="https://ci-placeholder.supabase.co" \
+            -e SUPABASE_JWT_SECRET="ci-placeholder-jwt-secret-min-32-chars-0123456789" \
+            --entrypoint sh docextract-api:ci \
             -c "python -c 'import app.main; print(\"api imports OK\")'"
 
   build-web:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    # WHY we set placeholder NEXT_PUBLIC_* vars at the job level:
+    #
+    # Next.js inlines NEXT_PUBLIC_* environment variables at build time
+    # (not runtime). The build step reads these values and bakes them into
+    # the JavaScript bundle. If they're missing or invalid, lib/env.ts's
+    # Zod validation throws during page-data collection (when Next.js
+    # statically analyzes routes like /login).
+    #
+    # WHY placeholders are safe here:
+    #
+    # NEXT_PUBLIC_* variables are public by design — they're inlined into
+    # the client bundle and shipped to every browser. The anon key is
+    # "public by design" (Supabase's own documentation says so). A
+    # placeholder in a throwaway CI build leaks nothing.
+    #
+    # WHY this doesn't conflict with production secrets:
+    #
+    # Vercel sets the real NEXT_PUBLIC_* values during production and
+    # preview deployments. This CI build is a verification artifact —
+    # we never deploy the CI-built .next folder to production. The
+    # placeholders exist only to make the build succeed.
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://ci-placeholder.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key
+      NEXT_PUBLIC_DEMO_MODE: "true"
     steps:
       - uses: actions/checkout@v4
 
+      # Node 22 instead of 20: supabase-js deprecated Node 20 support
+      # (https://github.com/orgs/supabase/discussions/45715). Node 22 is
+      # the current LTS and safe on GitHub Actions runners.
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
 
       - name: Install dependencies
         working-directory: apps/web
@@ -69,11 +130,6 @@ jobs:
 
       - name: Build Next.js
         working-directory: apps/web
-        env:
-          NEXT_PUBLIC_API_URL: https://docextract-api.onrender.com/api/v1
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          NEXT_PUBLIC_DEMO_MODE: "true"
         run: npm run build
 
   keepalive:
@@ -82,10 +138,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping Render health endpoint
+        # The Render service URL is hardcoded here because:
+        # 1. It's stable (Render doesn't change it unless you rename the service)
+        # 2. It's already public (anyone can visit the demo URL)
+        # 3. GitHub Actions secrets are for sensitive values, not public URLs
         run: |
           code=$(curl -s -o /dev/null -w "%{http_code}" \
             --max-time 120 \
-            "https://docextract-api.onrender.com/api/v1/health")
+            "https://docextract-api-5ccp.onrender.com/api/v1/healthz/ready")
           echo "health endpoint returned HTTP $code"
           # 200 expected; 403/502 while spinning back up is acceptable to
           # log (the request itself already reset the inactivity timer),
