@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Suspense } from 'react';
 
 import { LoginForm } from '@/components/auth/login-form';
+import { PrivacyWarning } from '@/components/layout/privacy-warning';
 
 export const metadata: Metadata = {
   title: 'Sign in',
@@ -22,6 +23,7 @@ export default function LoginPage() {
       <Suspense fallback={null}>
         <LoginForm />
       </Suspense>
+      <PrivacyWarning />
     </main>
   );
 }

@@ -50,7 +50,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     setup_logging(get_settings())
     logger = structlog.get_logger(__name__)
-    logger.info("api_started")
+    logger.info("api_started", demo_mode=get_settings().is_demo_mode)
     yield
     logger.info("api_stopped")
 
@@ -83,6 +83,12 @@ app.add_middleware(RequestIDMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().ALLOWED_ORIGINS,
+    # ── Phase 11 (ADDED) ──
+    # Starlette's allow_origin_regex is a single regex string; putting
+    # regexes inside allow_origins does nothing. This one pattern admits
+    # every Vercel preview origin (https://<project>-<hash>.vercel.app)
+    # without ever opening CORS to the whole internet.
+    allow_origin_regex=get_settings().ALLOWED_ORIGINS_REGEX or None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -90,3 +96,6 @@ app.add_middleware(
 )
 
 app.include_router(api_v1_router)
+# NOTE (verified, not changed): api_v1_router already mounts the health
+# endpoint at GET /api/v1/health — the path render.yaml's healthCheckPath
+# and the keep-alive workflow both target. No new route was added.

@@ -1,0 +1,53 @@
+# DocExtract AI — Render Blueprint (Phase 11, ADR-007)
+#
+# ONE Render web service runs BOTH the API and the worker (see ADR-007):
+# Render's free tier covers `type: web` only — `type: worker` has no free
+# plan, and 750 free instance-hours/month cannot keep two always-on services
+# alive anyway (2 x 24 x 31 = 1488 h > 750 h). So the free-tier-correct
+# shape is: one container, `dockerCommand` starts a supervisor shell that
+# boots uvicorn (API) and `python -m app.workers.runner` (worker) together,
+# and the health check keeps it awake.
+#
+# Secret env vars use `sync: false`: Render prompts for their values once at
+# first deploy and ignores them on later Blueprint syncs, so rotating a key
+# in the dashboard never fights the YAML.
+
+services:
+  - type: web
+    name: docextract-api
+    runtime: docker
+    rootDir: .                              # repo root; dockerfilePath is resolved from here
+    dockerfilePath: docker/Dockerfile.api   # same image serves API + worker (same codebase)
+    dockerCommand: sh -c "alembic upgrade head && (python -m app.workers.runner &) && uvicorn app.main:app --host 0.0.0.0 --port $${PORT:-10000}"
+    plan: free                              # 0.1 CPU / 512 MB, spins down after 15 min idle
+    healthCheckPath: /api/v1/health
+    autoDeploy: true                        # redeploy on every push to main
+    envVars:
+      # ---- runtime shape (non-secret) ----
+      - key: ENVIRONMENT
+        value: production
+      - key: EXTRACTION_MODE
+        value: mock                         # ADR-001: public demo never calls a Vision LLM
+      - key: STORAGE_PROVIDER
+        value: supabase                     # Supabase Storage on the hosted demo (not minio)
+      - key: ALLOWED_ORIGINS
+        value: https://docextract-ai.vercel.app,https://*.vercel.app,http://localhost:3000
+      - key: WORKER_ENABLED
+        value: "true"
+      - key: WORKER_ID
+        value: render-1
+      - key: WORKER_POLL_SECONDS
+        value: "3"
+      # ---- secrets (entered once in the Render dashboard; sync: false) ----
+      - key: DATABASE_URL
+        sync: false                         # Supabase TRANSACTION pooler (port 6543) URL for the API runtime
+      - key: DATABASE_URL_SESSION
+        sync: false                         # Supabase SESSION pooler (port 5432) URL — Alembic DDL runs through it
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false                         # server-side storage admin only; never ships to the frontend
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: JWT_ISSUER
+        sync: false

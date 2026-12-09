@@ -34,14 +34,39 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     APP_VERSION: str = "0.1.0"
     API_V1_STR: str = "/api/v1"
-    ALLOWED_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:3001"]
+
+    # ── Phase 11 (MODIFIED): default adds the production origin ──
+    # Render's env var of the same name still overrides this list at deploy,
+    # so the YAML in render.yaml remains the real source of truth.
+    ALLOWED_ORIGINS: list[str] = [
+        "http://localhost:3000",  # local dev
+        "http://localhost:3001",  # local dev (alternate port)
+        "https://docextract-ai.vercel.app",  # Vercel production
+    ]
+
+    # ── Phase 11 (ADDED): exact origins CORSMiddleware matches by regex ──
+    # Starlette's allow_origin_regex takes ONE string, not a list of
+    # patterns; a list of regexes in ALLOWED_ORIGINS is silently ignored.
+    # Vercel preview deployments are https://<project>-<hash>.vercel.app
+    # (and *.vercel.app for personal-account URLs), so one pattern covers
+    # all of them without ever opening CORS to the whole internet.
+    ALLOWED_ORIGINS_REGEX: str = r"https://.*\.vercel\.app"
+
     LOG_LEVEL: str = "INFO"
 
     # No default on purpose: a missing DATABASE_URL must fail at startup
     # (fail fast) instead of surfacing as a confusing connection error on
     # the first database-touching request. Alembic reads the same value in
-    # alembic/env.py.
+    # alembic/env.py — via DATABASE_URL_SESSION when that is set (Phase 11).
     DATABASE_URL: str
+
+    # ── Phase 11 (ADDED): session pooler URL for migrations only ──
+    # On the hosted demo the runtime URL is the Supabase TRANSACTION pooler
+    # (port 6543: many short client connections, no DDL), while Alembic's
+    # CREATE INDEX / ALTER TABLE must run through the SESSION pooler
+    # (port 5432). alembic/env.py prefers this value when present; the API
+    # runtime never reads it. Empty locally (one URL, one Postgres).
+    DATABASE_URL_SESSION: str = ""
 
     DB_ECHO: bool = False
 
@@ -153,6 +178,27 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         """Return True when the app runs with production settings applied."""
         return self.ENVIRONMENT == "production"
+
+    # ── Phase 11 (ADDED): demo detection for API-side behavior ──
+    # The extraction mode is the single source of truth (ADR-001): mock IS
+    # the demo. A separate DEMO_MODE boolean would be a second flag that
+    # can drift out of sync with the provider actually in use — the exact
+    # bug class this property prevents.
+    @property
+    def is_demo_mode(self) -> bool:
+        """Return True when the app runs the mock extraction provider."""
+        return self.EXTRACTION_MODE == "mock"
+
+    @property
+    def database_url_migrations(self) -> str:
+        """Return the URL Alembic must use (session pooler when configured).
+
+        The transaction pooler wraps every statement in its own transaction,
+        which breaks DDL like CREATE INDEX; the session pooler (or direct
+        connection) is the correct migration path. Empty locally, where
+        DATABASE_URL and the session URL are the same thing.
+        """
+        return self.DATABASE_URL_SESSION or self.DATABASE_URL
 
 
 @lru_cache

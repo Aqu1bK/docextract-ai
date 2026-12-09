@@ -127,30 +127,17 @@ def _column_value(value: str | float | dict[str, Any] | None) -> dict[str, Any]:
         return {"value_json": value}
     if value is None:
         return {}
-    # if isinstance(value, str):
-    #     # Sanitize before parsing: a repaired "₹1086" must follow the same
-    #     # routing as a cleanly-read one, so mojibake never changes which
-    #     # typed column a value lands in.
-    #     value = _sanitize_text_value(value)
-    #     # Strings are where weak vision models hide typed values: strip a
-    #     # currency prefix, then try the numeric shape, then the date shapes.
-    #     # Boolean words ("PAID", "true") deliberately fall through to text:
-    #     # the typed columns carry auditable values, not a machine 1/0, and a
-    #     # parse that fails is a value a reviewer reads as-is (ADR-006).
-    #     number = _parse_number_string(value)
-    #     if number is not None:
-    #         return {"value_number": number}
-    #     date_value = _parse_date_string(value)
-    #     if date_value is not None:
-    #         return {"value_date": date_value}
-    #     return {"value_text": value}
-    # return {"value_text": value}
 
     if isinstance(value, str):
-        # Guard: _parse_number_string and _parse_date_string require str,
-        # not str | None. isinstance already narrows, but the sanitizer
-        # returns str | None, so we re-narrow after sanitization.
+        # Sanitize before parsing: a repaired "₹1086" must follow the same
+        # routing as a cleanly-read one, so mojibake never changes which
+        # typed column a value lands in.
         sanitized = _sanitize_text_value(value)
+        # Strings are where weak vision models hide typed values: strip a
+        # currency prefix, then try the numeric shape, then the date shapes.
+        # Boolean words ("PAID", "true") deliberately fall through to text:
+        # the typed columns carry auditable values, not a machine 1/0, and a
+        # parse that fails is a value a reviewer reads as-is (ADR-006).
         if sanitized is None:
             return {}
         number = _parse_number_string(sanitized)

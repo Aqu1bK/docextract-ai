@@ -1,0 +1,93 @@
+# DocExtract AI — Phase 11 deploy smoke test (GitHub Actions)
+#
+# What this workflow actually does (and deliberately does NOT do):
+# - On every push to main and on demand: it builds the API image and the
+#   Next.js standalone build locally, so a broken deploy is caught in CI
+#   minutes after the push, not on the public URL.
+# - On a schedule (every 5 minutes): it pings the deployed API's health
+#   endpoint. This is ALSO the Render free-tier keep-alive — an external
+#   scheduled HTTP request resets the 15-minute inactivity timer, keeping
+#   the single free service warm (see ADR-007).
+#
+# GitHub Actions was chosen over cron-job.org because it is already free
+# in this repo, needs no extra account, and its 5-minute cron resolution
+# matches the 15-minute spin-down window with 3x margin. cron-job.org is
+# the zero-CLI alternative documented in the README.
+
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    # GitHub Actions minimum cron resolution is 5 minutes. Every 5-minute
+    # ping keeps the Render free service from hitting the 15-minute
+    # inactivity spin-down. (Note: scheduled workflows can be delayed a
+    # few minutes under load; the 3x margin above the spin-down window
+    # absorbs that.)
+    - cron: "*/5 * * * *"
+
+# Grant only what the build needs; nothing more.
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-api:
+    # Real build verification only on code pushes; keep-alive-only
+    # scheduled runs skip it (they exist to ping, not to rebuild).
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build API image
+        run: docker build -f docker/Dockerfile.api -t docextract-api:ci .
+
+      - name: Smoke-test container boot
+        run: |
+          docker run --rm --entrypoint sh docextract-api:ci \
+            -c "python -c 'import app.main; print(\"api imports OK\")'"
+
+  build-web:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Build Next.js
+        working-directory: apps/web
+        env:
+          NEXT_PUBLIC_API_URL: https://docextract-api.onrender.com/api/v1
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_DEMO_MODE: "true"
+        run: npm run build
+
+  keepalive:
+    # Render free-tier keep-alive: one GET request per scheduled run.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Render health endpoint
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" \
+            --max-time 120 \
+            "https://docextract-api.onrender.com/api/v1/health")
+          echo "health endpoint returned HTTP $code"
+          # 200 expected; 403/502 while spinning back up is acceptable to
+          # log (the request itself already reset the inactivity timer),
+          # so we do not fail the workflow on a slow wake.
+          exit 0
