@@ -109,6 +109,10 @@ jobs:
     # we never deploy the CI-built .next folder to production. The
     # placeholders exist only to make the build succeed.
     env:
+      # The browser-facing API base URL. Not a secret; CI points at the live
+      # Render service so the verified build matches production wiring.
+      NEXT_PUBLIC_API_URL: https://docextract-api-5ccp.onrender.com/api/v1
+      # Placeholders: only need to satisfy Zod's URL/key shape in CI.
       NEXT_PUBLIC_SUPABASE_URL: https://ci-placeholder.supabase.co
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key
       NEXT_PUBLIC_DEMO_MODE: "true"
