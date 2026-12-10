@@ -5,22 +5,24 @@ DocExtract AI is an AI-powered document extraction and human review platform: it
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Python](https://img.shields.io/badge/python-3.12-blue.svg)
 ![Node](https://img.shields.io/badge/node-20-yellow.svg)
-![Status](https://img.shields.io/badge/status-In%20Development-orange.svg)
+![Status](https://img.shields.io/badge/status-Live%20Demo-green.svg)
+![Phase](https://img.shields.io/badge/phase-11%20Complete-blue.svg)
 
-> **Current status: Phase 1 — documentation and structural foundation.**
-> This repository currently contains the product contract, architecture documentation, and project scaffolding only. No application code exists yet. See [docs/phase-plan.md](docs/phase-plan.md).
+> **Current status: Phase 11 — Public Online Deployment Complete.**
+> The application is live on free-tier infrastructure with Mock Mode extraction. Local Docker Mode with real Vision LLM extraction is available for technical demos. See [docs/phase-plan.md](docs/phase-plan.md) for the full roadmap.
 
 ## Live Demo
 
-**URL:** [LIVE DEMO URL - TO BE ADDED] *(public deployment lands in Phase 11)*
+**URL:** [https://docextract-ai-one.vercel.app](https://docextract-ai-one.vercel.app)
 
 | Role | Email | Password |
 | --- | --- | --- |
 | Admin | admin@demo.docextract.ai | DemoAdmin123! |
 | Reviewer | reviewer@demo.docextract.ai | DemoReviewer123! |
+| Uploader | uploader@demo.docextract.ai | DemoUploader123! |
 | Viewer | viewer@demo.docextract.ai | DemoViewer123! |
 
-**Note:** The demo uses synthetic data and **Mock Mode** (no real AI calls) by default. Every page is labeled "Demo Mode".
+**Note:** The demo uses synthetic data and **Mock Mode** (no real AI calls) by default. Every page is labeled "Demo Mode". For real Vision LLM extraction, see [Local Docker Mode](#local-docker-mode-real-vision-llm) below.
 
 ## What is DocExtract AI?
 
@@ -45,22 +47,31 @@ The output is trusted data: approved extractions can be exported as JSON or CSV,
 
 Switching between providers is a configuration change (`EXTRACTION_MODE`), not a code change — this is the Extraction Provider abstraction.
 
-## Features (Planned MVP)
+## Features (MVP Complete)
 
 The following features are defined in the [product contract](docs/product-contract.md) and delivered phase by phase:
 
-- Email/password login with four roles: Admin, Reviewer, Uploader, Viewer (RBAC — role-based access control)
-- PDF upload with size (10 MB) and page (20) limits
-- Asynchronous extraction pipeline backed by a PostgreSQL job queue
-- Light Parser (pypdf) text extraction for native PDFs
-- Document type detection: invoice, RFP, contract, bill of lading
-- Structured field and table extraction
-- Per-field confidence scores with low-confidence flagging
-- Review screen: source PDF page beside extracted fields, edit / approve / reject
-- Complete audit trail of every change
-- Export of approved data as JSON or CSV
-- "Demo Mode" labeling in the UI, exports, and audit log
-- Local Docker Mode with real Vision LLM extraction
+### Core Features (Phases 1-9)
+- ✅ Email/password login with four roles: Admin, Reviewer, Uploader, Viewer (RBAC — role-based access control)
+- ✅ PDF upload with size (10 MB) and page (20) limits
+- ✅ Asynchronous extraction pipeline backed by a PostgreSQL job queue
+- ✅ Light Parser (pypdf) text extraction for native PDFs
+- ✅ Document type detection: invoice, RFP, contract, bill of lading
+- ✅ Structured field and table extraction
+- ✅ Per-field confidence scores with low-confidence flagging
+- ✅ Review screen: source PDF page beside extracted fields, edit / approve / reject
+- ✅ Complete audit trail of every change
+- ✅ Export of approved data as JSON or CSV
+- ✅ "Demo Mode" labeling in the UI, exports, and audit log
+
+### Advanced Features (Phases 10-11)
+- ✅ Local Docker Mode with real Vision LLM extraction (OpenAI GPT-4o Vision)
+- ✅ Multi-provider Vision LLM support (OpenAI, Groq, OpenRouter)
+- ✅ Capability negotiation for structured outputs (ADR-005)
+- ✅ Tolerant response models with quality gap logging (ADR-006)
+- ✅ Public deployment on free-tier infrastructure (Vercel, Render, Supabase)
+- ✅ Automated CI/CD with GitHub Actions
+- ✅ Keep-alive system for Render free tier (cron job every 5 minutes)
 
 ## Architecture Overview
 
@@ -186,7 +197,7 @@ ASCII fallback:
 
 | Layer | Technology | Purpose |
 | --- | --- | --- |
-| Frontend | Next.js (App Router), TypeScript (strict), Tailwind CSS, shadcn/ui | Reviewer UI, upload, demo badge |
+| Frontend | Next.js 15 (App Router), TypeScript (strict), Tailwind CSS, shadcn/ui | Reviewer UI, upload, demo badge |
 | Frontend state/data | TanStack Query, React Hook Form + Zod | Server data fetching, form validation |
 | PDF viewing | react-pdf (PDF.js) | Show source pages beside extracted fields |
 | Backend | Python 3.12, FastAPI, Pydantic v2 | REST API, request/response validation |
@@ -197,28 +208,75 @@ ASCII fallback:
 | Database | PostgreSQL 16 | Data, job queue, audit trail |
 | Hosted infra | Supabase (Postgres + Auth + Storage), Vercel, Render | $0 public demo |
 | Local infra | Docker Compose, MinIO | Local Docker Mode with real extraction |
-| CI/CD | GitHub Actions | Checks and deployment (main / development branches) |
+| CI/CD | GitHub Actions | Automated testing and deployment |
 
 ## Getting Started
 
 **Prerequisites:** Git, Python 3.12, Node 20, Docker (with Compose) for Local Docker Mode.
 
+### Quick Start (Public Demo)
+
+Visit [https://docextract-ai-one.vercel.app](https://docextract-ai-one.vercel.app) and log in with any of the demo credentials above. No setup required.
+
+### Local Development
+
 ```bash
 # 1. Clone
-git clone <repository-url>
+git clone https://github.com/Aqu1bK/docextract-ai.git
 cd docextract-ai
 
-# 2. Create the folder structure (apps/, docker/, docs/adr/, ...)
-bash scripts/init_project.sh        # Windows: powershell scripts/init_project.ps1
+# 2. Install dependencies
+cd apps/api
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
 
-# 3. Configure environment
-cp .env.example .env                # then edit values (never commit .env)
+cd ../web
+npm install
 
-# 4. Local Docker Mode (real Vision LLM; arrives in Phase 10)
-docker compose -f docker/docker-compose.yml up --build
+# 3. Set up environment
+cd ..
+cp .env.example .env
+# Edit .env with your Supabase credentials (see .env.example for details)
+
+# 4. Run database migrations
+cd apps/api
+alembic upgrade head
+
+# 5. Start the API
+uvicorn app.main:app --reload --port 8000
+
+# 6. Start the frontend (in a new terminal)
+cd apps/web
+npm run dev
+
+# 7. Open http://localhost:3000
 ```
 
-For Local Docker Mode, set `EXTRACTION_MODE=openai_vision` and `OPENAI_API_KEY` in `.env` first. See [docs/local-docker-mode-explanation.md](docs/local-docker-mode-explanation.md).
+### Local Docker Mode (Real Vision LLM)
+
+For real AI extraction on your machine:
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/Aqu1bK/docextract-ai.git
+cd docextract-ai
+
+# 2. Configure environment
+cp .env.example .env
+
+# 3. Edit .env:
+#    - Set EXTRACTION_MODE=openai_vision
+#    - Add your OPENAI_API_KEY
+#    - Configure Supabase credentials
+
+# 4. Start the full stack
+docker compose -f docker/docker-compose.yml up --build
+
+# 5. Open http://localhost:3000
+```
+
+Your API key never leaves your machine. See [docs/local-docker-mode-explanation.md](docs/local-docker-mode-explanation.md) for details.
 
 Key environment variables (full list in [.env.example](.env.example)): `EXTRACTION_MODE` (`mock` or `openai_vision`), `CONFIDENCE_THRESHOLD`, `MAX_UPLOAD_MB`, `MAX_PAGES`, `RETENTION_DAYS`, `VISION_MAX_PAGES`.
 
@@ -229,30 +287,44 @@ docextract-ai/
 ├── .github/
 │   ├── CONTRIBUTING.md             # how to contribute
 │   ├── PULL_REQUEST_TEMPLATE.md    # PR checklist
-│   └── workflows/                  # CI/CD workflows (Phase 12)
+│   └── workflows/                  # CI/CD workflows
+│       └── deploy.yml              # Automated testing and deployment
 ├── apps/
-│   ├── api/                        # FastAPI backend (Phase 2+)
-│   └── web/                        # Next.js frontend (Phase 9+)
-├── docker/                         # Docker Compose setup (Phase 10)
+│   ├── api/                        # FastAPI backend
+│   │   ├── app/                    # Application code
+│   │   ├── tests/                  # Test suite (150+ tests)
+│   │   └── alembic/                # Database migrations
+│   └── web/                        # Next.js frontend
+│       ├── app/                    # App Router pages
+│       ├── components/             # React components
+│       └── lib/                    # API client, utilities
+├── docker/                         # Docker Compose setup
+│   ├── docker-compose.yml          # Full stack orchestration
+│   ├── Dockerfile.api              # Backend image
+│   ├── Dockerfile.web              # Frontend image
+│   └── Dockerfile.worker           # Worker image
 ├── docs/
-│   ├── adr/                        # architecture decision records
-│   ├── architecture.md
-│   ├── demo-mode-explanation.md
-│   ├── local-docker-mode-explanation.md
-│   ├── phase-plan.md
-│   └── product-contract.md
+│   ├── adr/                        # Architecture Decision Records
+│   │   ├── ADR-001-public-demo-uses-mock-mode.md
+│   │   ├── ADR-002-local-docker-uses-real-vision-llm.md
+│   │   ├── ADR-003-use-pypdf-instead-of-pymupdf.md
+│   │   ├── ADR-004-postgres-queue-instead-of-redis.md
+│   │   ├── ADR-005-openai-compatible-provider-negotiation.md
+│   │   └── ADR-006-vision-output-quality-and-observability.md
+│   ├── architecture.md             # System architecture (arc42)
+│   ├── demo-mode-explanation.md    # Mock Mode documentation
+│   ├── local-docker-mode-explanation.md  # Vision LLM setup
+│   ├── phase-plan.md               # 12-phase delivery roadmap
+│   └── product-contract.md         # Requirements and scope
 ├── scripts/
 │   ├── init_project.ps1            # Windows structure initializer
 │   └── init_project.sh             # Unix structure initializer
-├── .editorconfig
-├── .env.example
+├── .env.example                    # Environment template
 ├── .gitignore
 ├── LICENSE
-├── Makefile
+├── Makefile                        # Common commands
 └── README.md
 ```
-
-`apps/`, `docker/`, and `.github/workflows/` are created by `scripts/init_project.sh` and stay empty (`.gitkeep`) until their phase begins.
 
 ## Documentation
 
@@ -265,15 +337,32 @@ docextract-ai/
   - [ADR-002 — Local Docker Uses Real Vision LLM](docs/adr/ADR-002-local-docker-uses-real-vision-llm.md)
   - [ADR-003 — Use pypdf Instead of PyMuPDF](docs/adr/ADR-003-use-pypdf-instead-of-pymupdf.md)
   - [ADR-004 — Use Postgres Queue Instead of Redis](docs/adr/ADR-004-postgres-queue-instead-of-redis.md)
+  - [ADR-005 — OpenAI-Compatible Provider Negotiation](docs/adr/ADR-005-openai-compatible-provider-negotiation.md)
+  - [ADR-006 — Vision Output Quality and Observability](docs/adr/ADR-006-vision-output-quality-and-observability.md)
 - [Phase Plan](docs/phase-plan.md) — all 12 delivery phases
+
+## Deployment Status
+
+### Production Deployment (Mock Mode)
+
+| Component | Platform | Status |
+|-----------|----------|--------|
+| Frontend | Vercel | ✅ Live at [docextract-ai-one.vercel.app](https://docextract-ai-one.vercel.app) |
+| API | Render | ✅ Live (free tier with keep-alive) |
+| Database | Supabase | ✅ PostgreSQL 16 |
+| Storage | Supabase | ✅ Object storage |
+| Auth | Supabase | ✅ Email/password + demo users |
+
+### Local Docker Mode (Real Vision LLM)
+
+Requires `docker compose up --build` on your machine with an OpenAI API key. See [Local Docker Mode](#local-docker-mode-real-vision-llm) above.
 
 ## Limitations
 
 We state these plainly:
 
-- **No application code exists yet.** Phase 1 delivers documentation and structure only.
 - **The public demo does not run real AI.** It uses Mock Mode with deterministic, pre-defined results. Real Vision LLM extraction exists only in Local Docker Mode.
-- **Free-tier hosting has limits.** Supabase pauses free projects after about 7 days of low activity; Render spins down free web services after 15 minutes without traffic (first request is then slow). No availability SLA (service level agreement) is provided.
+- **Free-tier hosting has limits.** Supabase pauses free projects after about 7 days of low activity; Render spins down free web services after 15 minutes without traffic (first request is then slow). A GitHub Actions cron job pings the API every 5 minutes to keep it warm. No availability SLA (service level agreement) is provided.
 - **Single reviewer at a time.** No real-time collaborative editing.
 - **No OCR (optical character recognition) on the hosted demo.** Scanned PDFs are only processed with the Vision LLM in Local Docker Mode.
 - **Upload limits:** 10 MB and 20 pages per document; demo documents are deleted after 7 days.
@@ -284,7 +373,18 @@ We state these plainly:
 
 Delivery is split into 12 phases — details and status in [docs/phase-plan.md](docs/phase-plan.md):
 
-01 Product Contract and Architecture Foundation → 02 Backend Skeleton → 03 Database Schema and Migrations → 04 Authentication and RBAC → 05 Storage and Upload Flow → 06 Extraction Engine → 07 Queue and Worker → 08 Review, Audit, Export → 09 Frontend Core → 10 Local Docker Real Vision Setup → 11 Public Online Deployment → 12 Testing and Documentation.
+- ✅ **Phase 1:** Product Contract and Architecture Foundation
+- ✅ **Phase 2:** Backend Skeleton
+- ✅ **Phase 3:** Database Schema and Migrations
+- ✅ **Phase 4:** Authentication and RBAC
+- ✅ **Phase 5:** Storage and Upload Flow
+- ✅ **Phase 6:** Extraction Engine
+- ✅ **Phase 7:** Queue and Worker
+- ✅ **Phase 8:** Review, Audit, Export
+- ✅ **Phase 9:** Frontend Core
+- ✅ **Phase 10:** Local Docker Real Vision Setup
+- ✅ **Phase 11:** Public Online Deployment
+- ⏳ **Phase 12:** Testing and Documentation (in progress)
 
 ## License
 
@@ -293,3 +393,7 @@ This project is licensed under the [MIT License](LICENSE).
 ## Acknowledgments
 
 Built on established open-source projects — FastAPI, Next.js, pypdf, Poppler, PostgreSQL, and MinIO — and documented with the arc42 template and the ADR (Architecture Decision Record) practice popularized by Michael Nygard.
+
+## Contact
+
+For questions or feedback, open an issue on [GitHub](https://github.com/Aqu1bK/docextract-ai/issues).
