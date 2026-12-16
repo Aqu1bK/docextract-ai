@@ -137,14 +137,6 @@ def classify_error(exc: Exception) -> tuple[str, str, str]:
     if any(keyword in _reason_text(exc) for keyword in PERMANENT_REASON_KEYWORDS):
         return "permanent", code, message
     return "retryable", code, message
-    text = _reason_text(exc)
-    if any(keyword in text for keyword in PERMANENT_REASON_KEYWORDS):
-        return "permanent", "INTERNAL_ERROR", "Invalid or corrupt document."
-    if any(keyword in text for keyword in RETRYABLE_REASON_KEYWORDS):
-        return "retryable", "INTERNAL_ERROR", "Transient infrastructure failure."
-    # Unknown and unclassified: permanent. Retrying a novel failure on
-    # a loop is how queues melt; failing fast surfaces it to a human.
-    return "permanent", "INTERNAL_ERROR", "Unclassified processing failure."
 
 
 def handle_retry(session: Session, job: ExtractionJob, exc: Exception) -> None:

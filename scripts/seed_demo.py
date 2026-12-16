@@ -39,8 +39,7 @@ from app.db.models import Document, ExtractionJob, ExtractedField, ReviewAction,
 from app.db.seed import DEMO_ORG_SLUG, seed as seed_baseline  # noqa: E402
 from app.db.session import SessionLocal  # noqa: E402
 from app.domain.enums import DocumentStatus, FieldReviewStatus, JobStatus  # noqa: E402
-# from app.storage.factory import get_storage_provider  # noqa: E402
-from app.storage.factory import get_storage  # ✅ This is the real name
+from app.storage.factory import get_storage
 
 logger = structlog.get_logger(__name__)
 

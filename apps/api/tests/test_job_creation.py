@@ -32,7 +32,7 @@ def _settings(**overrides: Any) -> Settings:
         "MAX_JOB_ATTEMPTS": 3,
     }
     base.update(overrides)
-    return Settings.model_construct(**base) if False else Settings(**base)
+    return Settings(**base)
 
 
 def _seed_document(db_session, org: Organization, user: User) -> Document:

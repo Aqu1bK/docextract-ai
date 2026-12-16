@@ -42,6 +42,12 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
+[tool.ruff.lint.per-file-ignores]
+# The vulture whitelist intentionally "uses" names via vulture's `_.attr`
+# placeholder syntax, which ruff reads as a useless expression on an
+# undefined name — that is exactly what makes vulture accept the file.
+"tests/vulture_whitelist.py" = ["B018", "F821"]
+
 [tool.mypy]
 python_version = "3.12"
 strict = true
