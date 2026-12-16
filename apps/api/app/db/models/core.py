@@ -1,10 +1,16 @@
 # docextract-ai/apps/api/app/db/models/core.py
 
-"""Core identity tables: organizations, roles, users, user_roles, settings.
+"""Core identity tables: organizations, roles, users, user_roles.
 
-These five tables answer "who is here and what may they do?" before any
+These four tables answer "who is here and what may they do?" before any
 document exists. Later phases hang documents, jobs, and audit rows off the
 organization and user rows created here.
+
+(The ``organization_settings`` table this module used to own was dropped
+in Phase 12.6 when the Settings feature was removed — ADR-008; migration
+0002 is the schema-side record. ``organizations.settings_json`` stays:
+it is the org row's own JSONB column, not the removed key/value surface,
+and nothing reads a Settings page from it.)
 """
 
 import datetime
@@ -97,26 +103,5 @@ class UserRole(Base):
     role_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, sa.ForeignKey("roles.id"), primary_key=True)
     assigned_by: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, sa.ForeignKey("users.id"))
     assigned_at: Mapped[datetime.datetime] = mapped_column(
-        sa.DateTime(timezone=True), server_default=sa.func.now()
-    )
-
-
-class Setting(Base):
-    """One organization-level configuration key; overrides defaults.
-
-    Phase 3 seeds ``demo_mode_enabled`` here; the demo banner and mock-mode
-    behavior read it in later phases.
-    """
-
-    __tablename__ = "organization_settings"
-    __table_args__ = (sa.Index("ix_organization_settings_updated_by", "updated_by"),)
-
-    organization_id: Mapped[uuid.UUID] = mapped_column(
-        sa.Uuid, sa.ForeignKey("organizations.id"), primary_key=True
-    )
-    key: Mapped[str] = mapped_column(sa.String(100), primary_key=True)
-    value_json: Mapped[dict[str, Any]] = mapped_column(postgresql.JSONB)
-    updated_by: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, sa.ForeignKey("users.id"))
-    updated_at: Mapped[datetime.datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.func.now()
     )

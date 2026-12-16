@@ -1,3 +1,5 @@
+// docextract-ai/apps/web/lib/auth-client.ts
+
 import { createClient } from './supabase-browser';
 
 /**

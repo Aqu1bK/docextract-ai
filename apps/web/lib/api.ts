@@ -229,6 +229,25 @@ export interface ExtractionStatusResponse {
   } | null;
 }
 
+/**
+ * One extraction job row as POST /extraction/documents/{id}/reextract
+ * returns it (Phase 11.7) — the retry/reset/re-extract response body.
+ *
+ * The wire shape mirrors the API's ExtractionJobOut: the job the button
+ * just reset (retry) or minted (re-extract), with the status and attempt
+ * counter the Job tab renders on its next (invalidated) read.
+ */
+export interface ExtractionJobRecord {
+  id: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  error_code: string | null;
+  error_message: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
 /** GET /documents/summary response body (Phase 9D). */
 export interface DocumentsSummaryResponse {
   total: number;
@@ -246,6 +265,79 @@ export type ReviewQueueResponse = DocumentsListResponse;
 export interface ExportListItemRecord extends ExportRecord {
   document_id: string;
   document_file_name: string;
+}
+
+// ----------------------------------------------------------------------
+// Phase 11.5 — the admin operations surface: failed-job triage and the
+// usage stats the admin workspace renders. Only callers holding the
+// matching capability reach these; the backend enforces it, the query
+// layer just avoids firing requests the config did not ask for.
+// ----------------------------------------------------------------------
+
+/** One failed extraction job, as GET /admin/jobs/failed returns. */
+export interface FailedJobRecord {
+  id: string;
+  document_id: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  error_code: string | null;
+  error_message: string | null;
+  failed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** GET /admin/jobs/failed response body — the triage list plus both counts. */
+export interface FailedJobsResponse {
+  total: number;
+  failed_last_24h: number;
+  jobs: FailedJobRecord[];
+}
+
+/** GET /admin/stats/active-users response body. */
+export interface ActiveUsersStatResponse {
+  active_users: number;
+  window_days: number;
+}
+
+/** GET /admin/stats/storage response body. */
+export interface StorageUsedResponse {
+  total_bytes: number;
+  document_count: number;
+}
+
+// ----------------------------------------------------------------------
+// Phase 12 — the administration surface: user management. Wire shapes
+// match the Pydantic models in apps/api/app/schemas/users.py
+// field-for-field. (12.6: the settings half of this block was removed
+// with the Settings feature — ADR-008 — leaving users CRUD + activity.)
+// ----------------------------------------------------------------------
+
+/** The four role names the backend's RoleName enum can return. */
+export type UserRole = 'admin' | 'reviewer' | 'uploader' | 'viewer';
+
+/** One managed user, as GET /users returns. */
+export interface UserRecord {
+  id: string;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  roles: string[];
+  created_at: string;
+}
+
+/** POST /users request body — the invite form. */
+export interface UserCreateRequest {
+  email: string;
+  full_name: string;
+  role: UserRole;
+}
+
+/** PATCH /users/{id} request body — role and/or status, both optional. */
+export interface UserUpdateRequest {
+  role?: UserRole;
+  is_active?: boolean;
 }
 
 /**
@@ -288,17 +380,19 @@ async function fetchWithAuth<T>(path: string, init: RequestInit = {}): Promise<T
     throw new ApiError(code, message, response.status, details);
   }
 
-  // 204-style empty bodies (none today, but future DELETEs) parse as null.
+  // 204-style empty bodies (the users DELETE) parse as null.
   const text = await response.text();
   return (text === '' ? null : JSON.parse(text)) as T;
 }
 
 /**
- * The backend surface Phases 9B, 9C, and 9D need: list, detail, the
- * two-step upload flow, review/audit/export reads and mutations, the
- * job status poll, the source-PDF read URL, and the workspace
- * surfaces (summary, review queue, org-wide exports, org-wide audit).
- * One place to extend, not many.
+ * The backend surface Phases 9B, 9C, 9D, 11.5, and 12 need: list,
+ * detail, the two-step upload flow, review/audit/export reads and
+ * mutations, the job status poll, the source-PDF read URL, the
+ * workspace surfaces (summary, review queue, org-wide exports, org-wide
+ * audit), the admin operations (failed jobs, retry, usage stats), and
+ * the administration surface (users CRUD + activity). One place to
+ * extend, not many.
  */
 export const api = {
   /**
@@ -308,6 +402,9 @@ export const api = {
    * response is mapped through ``toSummary`` and wrapped with paging
    * metadata so the table can render page numbers without a second
    * round-trip.
+   *
+   * (11.5) The register is server-side scoped per role (all / own /
+   * approved); the client sends no scope and does no filtering.
    */
   getDocuments(
     params: { page?: number; pageSize?: number } = {},
@@ -361,6 +458,11 @@ export const api = {
     });
   },
 
+  /** POST /review/fields/{id}/revert — restore the machine value, reopen as pending. */
+  revertField(fieldId: string): Promise<FieldRecord> {
+    return fetchWithAuth<FieldRecord>(`/review/fields/${fieldId}/revert`, { method: 'POST' });
+  },
+
   /** POST /review/documents/{id}/approve — the document-level verdict. */
   approveDocument(documentId: string): Promise<DocumentRecord> {
     return fetchWithAuth<DocumentRecord>(`/review/documents/${documentId}/approve`, {
@@ -401,12 +503,26 @@ export const api = {
     );
   },
 
+  /**
+   * POST /extraction/documents/{id}/reextract — retry the failed job in
+   * place, or mint a fresh run for a settled one (Phase 11.7).
+   *
+   * Backend errors branch on `code`: JOB_ACTIVE 409 while a run is in
+   * flight, VERDICT_CLOSED 409 on an approved/rejected document.
+   */
+  reextractDocument(documentId: string): Promise<ExtractionJobRecord> {
+    return fetchWithAuth<ExtractionJobRecord>(
+      `/extraction/documents/${documentId}/reextract`,
+      { method: 'POST' },
+    );
+  },
+
   // ---------------------------------------------------------------------
   // Phase 9D — the workspace surfaces: summary, review queue, org-wide
   // export register, org-wide audit trail. Read-only, one call each.
   // ---------------------------------------------------------------------
 
-  /** GET /documents/summary — the org's document counts by status bucket. */
+  /** GET /documents/summary — the caller's document counts by status bucket. */
   getDocumentsSummary(): Promise<DocumentsSummaryResponse> {
     return fetchWithAuth<DocumentsSummaryResponse>('/documents/summary');
   },
@@ -436,6 +552,88 @@ export const api = {
       limit: String(params.limit ?? 20),
     });
     return fetchWithAuth<AuditLogRecord[]>(`/audit/logs?${query.toString()}`);
+  },
+
+  // ---------------------------------------------------------------------
+  // Phase 11.5 — the admin operations surface. Failed-job triage and
+  // usage stats, read (and one mutation) through the same wrapper; the
+  // queries layer enables these only for the admin workspace so no other
+  // role ever fires (and 403s on) a call it cannot use.
+  // ---------------------------------------------------------------------
+
+  /** GET /admin/jobs/failed — the failed-job triage list plus both counts. */
+  getFailedJobs(params: { limit?: number } = {}): Promise<FailedJobsResponse> {
+    const query = new URLSearchParams({ limit: String(params.limit ?? 20) });
+    return fetchWithAuth<FailedJobsResponse>(`/admin/jobs/failed?${query.toString()}`);
+  },
+
+  /** POST /admin/jobs/{id}/retry — reset one failed job to pending. */
+  retryJob(jobId: string): Promise<{ job: FailedJobRecord }> {
+    return fetchWithAuth<{ job: FailedJobRecord }>(`/admin/jobs/${jobId}/retry`, {
+      method: 'POST',
+    });
+  },
+
+  /** GET /admin/stats/active-users — unique users active in the last 7 days. */
+  getActiveUsersStat(): Promise<ActiveUsersStatResponse> {
+    return fetchWithAuth<ActiveUsersStatResponse>('/admin/stats/active-users');
+  },
+
+  /** GET /admin/stats/storage — total storage the org's documents occupy. */
+  getStorageUsedStat(): Promise<StorageUsedResponse> {
+    return fetchWithAuth<StorageUsedResponse>('/admin/stats/storage');
+  },
+
+  // ---------------------------------------------------------------------
+  // Phase 12 — the administration surface. Users (list/invite/edit/
+  // deactivate/activity) rides the same wrapper; every route is
+  // admin-gated server-side, and this page only renders for callers
+  // whose guard already passed that gate. (12.6: the settings methods
+  // were removed with the feature.)
+  // ---------------------------------------------------------------------
+
+  /** GET /users — the org's users with their roles, server-side filtered. */
+  getUsers(
+    params: { search?: string; role?: UserRole; status?: 'active' | 'inactive' } = {},
+  ): Promise<UserRecord[]> {
+    // Only sent filters become query params — the same contract the
+    // register's pagination uses, so an unset filter is no filter.
+    const entries = Object.entries(params).filter(([, value]) => value !== undefined && value !== '');
+    const suffix =
+      entries.length === 0
+        ? ''
+        : `?${new URLSearchParams(entries.map(([key, value]) => [key, String(value)])).toString()}`;
+    return fetchWithAuth<UserRecord[]>(`/users${suffix}`);
+  },
+
+  /** POST /users — the invite form: workspace record + first role. */
+  createUser(data: UserCreateRequest): Promise<UserRecord> {
+    return fetchWithAuth<UserRecord>('/users', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  /** PATCH /users/{id} — change role and/or activation status. */
+  updateUser(userId: string, data: UserUpdateRequest): Promise<UserRecord> {
+    return fetchWithAuth<UserRecord>(`/users/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
+
+  /**
+   * DELETE /users/{id} — soft delete: deactivation, audit history kept.
+   *
+   * 204 with an empty body; the wrapper's '' → null path covers it.
+   */
+  deleteUser(userId: string): Promise<void> {
+    return fetchWithAuth<void>(`/users/${userId}`, { method: 'DELETE' });
+  },
+
+  /** GET /users/{id}/activity — that user's recorded actions, newest first. */
+  getUserActivity(userId: string): Promise<AuditLogRecord[]> {
+    return fetchWithAuth<AuditLogRecord[]>(`/users/${userId}/activity`);
   },
 
   /** POST /documents/upload-url — step 1 of the upload flow: mint the signed URL. */

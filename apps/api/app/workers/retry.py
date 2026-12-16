@@ -31,8 +31,10 @@ from app.errors import (
     ExtractionProviderException,
     FileTooLargeException,
     ForbiddenException,
+    LLMTimeoutException,  # NEW
     NotFoundException,
     PageLimitExceededException,
+    RateLimitedException,  # NEW
     StorageVerificationException,
     UnsupportedFileTypeException,
     ValidationException,
@@ -46,6 +48,8 @@ logger = structlog.get_logger(__name__)
 RETRYABLE_EXCEPTION_TYPES: tuple[type[Exception], ...] = (
     ExtractionProviderException,
     StorageVerificationException,
+    RateLimitedException,
+    LLMTimeoutException,
 )
 
 # Permanent by exception class: the bytes are wrong, or the request
@@ -97,6 +101,15 @@ def _error_identity(exc: Exception) -> tuple[str, str]:
     return "INTERNAL_ERROR", "Unclassified processing failure."
 
 
+def _unknown_identity(exc: Exception) -> tuple[str, str]:
+    """Stable identity for non-AppException failures: type + its own words.
+
+    Truncated because error_message is Text rendered in the Job tab; the
+    full repr travels in result_metadata and the log line instead.
+    """
+    return "INTERNAL_ERROR", f"{type(exc).__name__}: {exc}"[:120]
+
+
 def classify_error(exc: Exception) -> tuple[str, str, str]:
     """Classify one exception as retryable or permanent.
 
@@ -104,7 +117,6 @@ def classify_error(exc: Exception) -> tuple[str, str, str]:
     (an encrypted PDF is permanent even if its message mentions
     "timeout"), then retryable classes, then keyword matching on the
     reason/message text for everything else.
-
     Args:
         exc: The exception a processing attempt raised.
 
@@ -115,21 +127,16 @@ def classify_error(exc: Exception) -> tuple[str, str, str]:
         rows (non-AppException errors report INTERNAL_ERROR).
     """
     if isinstance(exc, PERMANENT_EXCEPTION_TYPES):
-        code, message = _error_identity(exc)
-        return "permanent", code, message
+        return ("permanent", *_error_identity(exc))
     if isinstance(exc, RETRYABLE_EXCEPTION_TYPES):
         text = _reason_text(exc)
         if any(keyword in text for keyword in PERMANENT_REASON_KEYWORDS):
-            code, message = _error_identity(exc)
-            return "permanent", code, message
-        if any(keyword in text for keyword in RETRYABLE_REASON_KEYWORDS):
-            code, message = _error_identity(exc)
-            return "retryable", code, message
-        # Provider/storage failed with no recognized vocabulary: retry.
-        # A false retry costs one bounded attempt; a false permanent
-        # silently loses work.
-        code, message = _error_identity(exc)
-        return "retryable", code, message
+            return ("permanent", *_error_identity(exc))
+        return ("retryable", *_error_identity(exc))
+    code, message = _unknown_identity(exc)
+    if any(keyword in _reason_text(exc) for keyword in PERMANENT_REASON_KEYWORDS):
+        return "permanent", code, message
+    return "retryable", code, message
     text = _reason_text(exc)
     if any(keyword in text for keyword in PERMANENT_REASON_KEYWORDS):
         return "permanent", "INTERNAL_ERROR", "Invalid or corrupt document."
@@ -154,6 +161,20 @@ def handle_retry(session: Session, job: ExtractionJob, exc: Exception) -> None:
         exc: The exception from the failed attempt.
     """
     classification, error_code, error_message = classify_error(exc)
+
+    # The cause line the pipeline never had: type, repr, traceback — in
+    # logs; type + truncated words on the job row; full repr in metadata.
+    logger.warning(
+        "job_attempt_failed",
+        job_id=str(job.id),
+        attempt=job.attempts + 1,
+        classification=classification,
+        error_code=error_code,
+        error_type=type(exc).__name__,
+        error=repr(exc)[:500],
+        exc_info=True,
+    )
+
     if classification == "permanent" or job.attempts >= job.max_attempts:
         handle_failure(session, job, exc)
         return
@@ -162,12 +183,18 @@ def handle_retry(session: Session, job: ExtractionJob, exc: Exception) -> None:
     backoff_seconds = BACKOFF_BASE_SECONDS * (2**job.attempts) + random.uniform(
         0, BACKOFF_JITTER_SECONDS
     )
+    # Groq sets retry-after only on 429; when the provider names the wait,
+    # it floors our backoff instead of us guessing under it.
+    retry_after = exc.details.get("retry_after_seconds") if isinstance(exc, AppException) else None
+    if isinstance(retry_after, (int, float)):
+        backoff_seconds = max(backoff_seconds, float(retry_after))
     job.status = JobStatus.RETRY_SCHEDULED
     job.scheduled_at = datetime.datetime.now(tz=datetime.UTC) + datetime.timedelta(
         seconds=backoff_seconds
     )
     job.error_code = error_code
     job.error_message = error_message
+    job.result_metadata = {**(job.result_metadata or {}), "last_error_repr": repr(exc)[:500]}
     session.flush()
 
     session.add(
@@ -216,10 +243,20 @@ def handle_failure(session: Session, job: ExtractionJob, exc: Exception) -> None
         # The structured envelope: sample loc/type/msg, attempt counts —
         # sanitized upstream, never the document content (NFR-017).
         error_message = json.dumps(exc.details, default=str)
+    logger.error(
+        "job_dead_lettered",
+        job_id=str(job.id),
+        error_code=error_code,
+        error_type=type(exc).__name__,
+        error=repr(exc)[:500],
+        attempts=job.attempts,
+        exc_info=True,
+    )
     job.status = JobStatus.FAILED
     job.failed_at = datetime.datetime.now(tz=datetime.UTC)
     job.error_code = error_code
     job.error_message = error_message
+    job.result_metadata = {**(job.result_metadata or {}), "last_error_repr": repr(exc)[:500]}
     session.flush()
 
     document = session.execute(select(Document).where(Document.id == job.document_id)).scalar_one()

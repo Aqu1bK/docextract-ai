@@ -1,3 +1,5 @@
+# docextract-ai/scripts/reset_demo.py
+
 """Reset the hosted demo to a pristine state: truncate, reseed, purge storage.
 
 Idempotent end to end — running it twice leaves the same state (one demo
@@ -87,7 +89,7 @@ def reset_demo() -> dict[str, int]:
         with session.begin():
             # 1) Truncate children-first (FK-safe), restarting sequences.
             for table in TRUNCATE_ORDER:
-                session.execute(text(f'TRUNCATE TABLE "{table}" RESTART IDENTITY'))
+                session.execute(text(f'TRUNCATE TABLE "{table}" RESTART IDENTITY CASCADE'))
 
             # 2) Baseline (org, roles, users) + sample documents + fields.
             seed_documents(session)

@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator
 import jwt
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
@@ -51,20 +51,138 @@ def db_engine():
     engine.dispose()
 
 
+# Tables the pre-session sweep empties, child (FK-referencing) first so the
+# DELETEs never violate a foreign key. The demo roster and its org are the
+# one thing deliberately kept (their rows are the world the demo-user
+# fixtures expect to find), which is why the users/organizations deletes
+# carry WHERE guards instead of clearing the tables.
+CLEANUP_TABLE_ORDER = (
+    "audit_logs",
+    "review_actions",
+    "extracted_fields",
+    "extracted_tables",
+    "extraction_jobs",
+    "exports",
+    "document_pages",
+    "documents",
+    "user_roles",
+)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def cleanup_test_database(db_engine):
+    """Clean up test database before and after the test session.
+
+    A belt-and-braces sweep around the whole run, on top of the per-test
+    rollback ``db_session`` already guarantees. It exists because the suite
+    shares one database file across runs, and history has shown two ways
+    rows can outlive their test: runs from before the savepoint recipe
+    (real commits), and a crash mid-run that tears down connections
+    without the rollback. Either leaves a deactivated demo viewer or a
+    stale document that fails every later run's first tests — the storage
+    sum expecting 3072 bytes but finding 4096 was exactly a leftover
+    store-1.pdf row from a previous session.
+
+    Ordering is why this works: session-scoped autouse fixtures
+    instantiate before any function-scoped fixture (pytest runs
+    higher-scoped fixtures first, and autouse first within a scope), and
+    it depends on ``db_engine`` so the engine exists when it runs. The
+    sweep therefore completes before the first ``db_session`` opens its
+    external transaction, and the after-session sweep runs once the last
+    one has rolled back.
+    """
+    with db_engine.connect() as conn:
+        for table in CLEANUP_TABLE_ORDER:
+            conn.execute(text(f"DELETE FROM {table}"))
+        conn.execute(text("DELETE FROM users WHERE email NOT LIKE '%@demo.docextract.ai'"))
+        conn.execute(text("DELETE FROM organizations WHERE slug != 'demo-org'"))
+        conn.commit()
+
+    yield
+
+    # After the session (optional, for debugging): leave the database as
+    # blank as it started, so even an inspection between runs sees no
+    # residue from this one.
+    with db_engine.connect() as conn:
+        for table in CLEANUP_TABLE_ORDER:
+            conn.execute(text(f"DELETE FROM {table}"))
+        conn.execute(text("DELETE FROM users WHERE email NOT LIKE '%@demo.docextract.ai'"))
+        conn.execute(text("DELETE FROM organizations WHERE slug != 'demo-org'"))
+        conn.commit()
+
+
 @pytest.fixture()
 def db_session(db_engine) -> Iterator[Session]:
-    """A session bound to the shared test engine, rolled back after the test.
+    """A session joined to one rolled-back external transaction per test.
 
-    Each test gets a clean session; the rollback isolates tests from each
-    other on the shared database without truncating between every test.
+    This is the SQLAlchemy-documented "joining a session into an external
+    transaction" test recipe: a real database transaction is opened on a
+    dedicated connection, and the session is bound to that connection with
+    ``join_transaction_mode="create_savepoint"``. The session then
+    implements its BEGIN/COMMIT/ROLLBACK as SAVEPOINTs layered inside the
+    external transaction — so when application code under test calls
+    ``db.commit()`` (the admin retry route commits at the route by design),
+    the commit only releases a savepoint. The external transaction is
+    never committed; the single ``transaction.rollback()`` at teardown
+    undoes everything the test did, commits included.
+
+    Without this, any route that commits (retry, user management, upload
+    confirm) persists its rows for real into the shared test database —
+    the exact cross-run pollution that left a deactivated demo viewer in
+    the file (every later viewer test then failed 401 instead of 403,
+    because get_current_user refuses inactive users) and inflated the
+    storage sums.
     """
-    session_factory = sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False)
-    session = session_factory()
+    connection = db_engine.connect()
+    transaction = connection.begin()
+    session = Session(
+        bind=connection,
+        join_transaction_mode="create_savepoint",
+        autoflush=False,
+        expire_on_commit=False,
+    )
     try:
         yield session
     finally:
-        session.rollback()
         session.close()
+        transaction.rollback()
+        connection.close()
+
+
+@pytest.fixture()
+def committed_db_session(db_engine) -> Iterator[Session]:
+    """A session whose commit reaches the database for real.
+
+    The queue is cross-connection state: ``claim_and_process_job`` opens
+    its own ``SessionLocal`` on a second connection, and the SKIP LOCKED
+    tests claim through two more. A row is invisible to all of them until
+    a real commit lands — which is exactly what the savepoint-recipe
+    ``db_session`` must never do (its commits only release savepoints so
+    the external transaction stays rollbackable). Seeding those tests
+    through ``db_session`` would leave the worker staring at an empty
+    queue: the claim's SELECT runs on another connection and cannot see
+    uncommitted rows, so ``claim_job`` returns None. This fixture is the
+    deliberate escape hatch for the tests whose subject IS that
+    cross-connection visibility; everything else keeps the rollback
+    recipe.
+
+    The price of a real commit is real rows, so teardown deletes
+    everything this session could have created — the same child-first
+    sweep ``cleanup_test_database`` runs around the session, with the
+    same WHERE guards that keep the demo roster. No committed residue
+    survives the test, matching the isolation the rolled-back tests get.
+    """
+    factory = sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False)
+    session = factory()
+    try:
+        yield session
+    finally:
+        session.close()
+        with db_engine.begin() as conn:
+            for table in CLEANUP_TABLE_ORDER:
+                conn.execute(text(f"DELETE FROM {table}"))
+            conn.execute(text("DELETE FROM users WHERE email NOT LIKE '%@demo.docextract.ai'"))
+            conn.execute(text("DELETE FROM organizations WHERE slug != 'demo-org'"))
 
 
 @pytest.fixture()
@@ -442,3 +560,182 @@ def fake_jwks_client(monkeypatch, es256_test_keypair):
             return self.get_signing_key(header.get("kid"))
 
     monkeypatch.setattr(jwt_validator, "_get_jwk_client", lambda settings: FakeJWKClient())
+
+
+# ----------------------------------------------------------------------
+# Phase 11.5 fixtures (admin operations, capability gates, scoped queries)
+# ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def organization(db_session: Session) -> Organization:
+    """Return the demo organization, creating it if absent."""
+    org = db_session.execute(
+        select(Organization).where(Organization.slug == "demo-org")
+    ).scalar_one_or_none()
+    if org is None:
+        org = Organization(name="Demo Organization", slug="demo-org", settings_json={})
+        db_session.add(org)
+        db_session.flush()
+    return org
+
+
+def _demo_user(db_session: Session, email: str) -> User:
+    """Return one demo user, self-healing whatever a polluted prior run left.
+
+    ``app.db.seed.seed`` is get-or-create, so on a database a previous
+    (pre-savepoint) run polluted it happily returns stale rows: a viewer
+    deactivated by a committed ``DELETE /users/{id}`` or an uploader whose
+    role was rewritten by a committed ``PATCH /users/{id}``. The 401-instead-
+    of-403 failures were exactly that: get_current_user refuses inactive
+    users, so a viewer left inactive in the database file fails every
+    capability-gate test before the gate is even reached. Re-activating the
+    user and restoring the canonical role makes the fixture's contract —
+    "the demo viewer, active, with the viewer role" — true regardless of
+    the database's history.
+    """
+    from app.db.seed import seed
+
+    seed(db_session)
+    user = db_session.execute(select(User).where(User.email == email)).scalar_one()
+
+    canonical_role = email.split("@")[0]  # "viewer@..." -> "viewer"
+    if not user.is_active:
+        user.is_active = True
+    role = db_session.execute(select(Role).where(Role.name == canonical_role)).scalar_one_or_none()
+    if role is not None:
+        memberships = (
+            db_session.execute(select(UserRole).where(UserRole.user_id == user.id)).scalars().all()
+        )
+        if not any(m.role_id == role.id for m in memberships):
+            for membership in memberships:
+                db_session.delete(membership)
+            db_session.add(UserRole(user_id=user.id, role_id=role.id))
+    db_session.flush()
+    return user
+
+
+@pytest.fixture
+def admin_user(db_session: Session, organization: Organization) -> User:
+    """Return the demo admin user."""
+    return _demo_user(db_session, "admin@demo.docextract.ai")
+
+
+@pytest.fixture
+def viewer_user(db_session: Session, organization: Organization) -> User:
+    """Return the demo viewer user."""
+    return _demo_user(db_session, "viewer@demo.docextract.ai")
+
+
+@pytest.fixture
+def uploader_user(db_session: Session, organization: Organization) -> User:
+    """Return the demo uploader user."""
+    return _demo_user(db_session, "uploader@demo.docextract.ai")
+
+
+@pytest.fixture
+def other_uploader_user(db_session: Session, organization: Organization) -> User:
+    """Return a second uploader in the same org (for scope tests)."""
+    user = User(
+        organization_id=organization.id,
+        email="other-uploader@demo.docextract.ai",
+        full_name="Other Uploader",
+        is_active=True,
+    )
+    db_session.add(user)
+    db_session.flush()
+
+    role = db_session.execute(select(Role).where(Role.name == "uploader")).scalar_one_or_none()
+    if role is None:
+        role = Role(name="uploader", description="Created by test fixture")
+        db_session.add(role)
+        db_session.flush()
+
+    db_session.add(UserRole(user_id=user.id, role_id=role.id))
+    db_session.flush()
+    return user
+
+
+@pytest.fixture
+def reviewer_user(db_session: Session, organization: Organization) -> User:
+    """Return the demo reviewer user (seeded get-or-create like the other
+    demo users, so the suite works whether or not the Phase 3 seed ran)."""
+    return _demo_user(db_session, "reviewer@demo.docextract.ai")
+
+
+@pytest.fixture
+def approved_doc(db_session: Session, organization: Organization) -> Document:
+    """Create an approved document for testing."""
+    import uuid
+
+    from app.domain.enums import DocumentStatus
+
+    doc = Document(
+        organization_id=organization.id,
+        file_name="approved.pdf",
+        content_type="application/pdf",
+        sha256=uuid.uuid4().hex,
+        size_bytes=2048,
+        storage_path="approved.pdf",
+        status=DocumentStatus.APPROVED,
+        page_count=1,
+    )
+    db_session.add(doc)
+    db_session.flush()
+    return doc
+
+
+@pytest.fixture
+def pending_doc(db_session: Session, organization: Organization) -> Document:
+    """Create a pending (needs-review) document for testing."""
+    import uuid
+
+    from app.domain.enums import DocumentStatus
+
+    doc = Document(
+        organization_id=organization.id,
+        file_name="pending.pdf",
+        content_type="application/pdf",
+        sha256=uuid.uuid4().hex,
+        size_bytes=2048,
+        storage_path="pending.pdf",
+        status=DocumentStatus.NEEDS_REVIEW,
+        page_count=1,
+    )
+    db_session.add(doc)
+    db_session.flush()
+    return doc
+
+
+@pytest.fixture
+def admin_token(create_test_token: Callable, admin_user: User) -> str:
+    """Create a valid JWT token for the admin user."""
+    return create_test_token(admin_user.email)
+
+
+@pytest.fixture
+def viewer_token(create_test_token: Callable, viewer_user: User) -> str:
+    """Create a valid JWT token for the viewer user."""
+    return create_test_token(viewer_user.email)
+
+
+@pytest.fixture
+def uploader_token(create_test_token: Callable, uploader_user: User) -> str:
+    """Create a valid JWT token for the uploader user."""
+    return create_test_token(uploader_user.email)
+
+
+@pytest.fixture
+def reviewer_token(create_test_token: Callable, reviewer_user: User) -> str:
+    """Create a valid JWT token for the reviewer user."""
+    return create_test_token(reviewer_user.email)
+
+
+@pytest.fixture
+def auth_header() -> Callable[[str], dict[str, str]]:
+    """Return a helper that builds the Authorization header dict."""
+
+    def _auth_header(token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    return _auth_header

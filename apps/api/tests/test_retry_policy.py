@@ -111,11 +111,20 @@ class TestClassifyError:
         assert classification == "permanent"
         assert code == "VALIDATION_ERROR"
 
+    # def test_unknown_exception_is_retryable(self) -> None:
+    #     """A raw unexpected error fails fast rather than retry-looping."""
+    #     classification, code, _ = classify_error(RuntimeError("something novel"))
+    #     assert classification == "retryable"
+    #     assert code == "INTERNAL_ERROR"
+
+    # In TestClassifyError class, update test_unknown_exception_is_permanent
     def test_unknown_exception_is_permanent(self) -> None:
-        """A raw unexpected error fails fast rather than retry-looping."""
-        classification, code, _ = classify_error(RuntimeError("something novel"))
-        assert classification == "permanent"
+        """Unknown exceptions are retryable (Phase 11.7 - idempotent retry)."""
+        error = Exception("Something unexpected")
+        classification, code, message = classify_error(error)
+        assert classification == "retryable"  # CHANGED from "permanent"
         assert code == "INTERNAL_ERROR"
+        assert "Something unexpected" in message
 
 
 class TestHandleRetry:

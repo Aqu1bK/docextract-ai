@@ -60,29 +60,36 @@ def _seed_document(db_session) -> Document:
 
 
 @pytest.fixture
-def seeded_job(db_session) -> Document:
-    """Create and commit one PENDING job's document (separate session).
+def seeded_job(committed_db_session) -> Document:
+    """Create and commit one PENDING job's document (a real commit).
 
-    The job creation runs on the test session and commits, because
-    ``claim_and_process_job`` opens its own session on the same database
-    and must see the committed queue row (the worker cannot claim
-    uncommitted work). Claimable residue from earlier runs is cancelled
-    first — the worker claims by global scheduled_at order, so any
-    leftover PENDING/RETRY row would be picked up instead of this
-    test's job and the assertions would describe the wrong document.
+    The job creation runs on ``committed_db_session`` and commits for
+    real, because ``claim_and_process_job`` opens its own session on the
+    same database and must see the committed queue row — the worker
+    cannot claim uncommitted work, and the savepoint-recipe
+    ``db_session`` never commits by design (its commit only releases a
+    savepoint, so the row stays invisible to every other connection,
+    which is exactly the failure this fixture guards against). Seeding
+    through ``db_session`` here would leave ``claim_job`` staring at an
+    empty queue. Claimable residue from earlier runs is cancelled first
+    — the worker claims by global scheduled_at order, so any leftover
+    PENDING/RETRY row would be picked up instead of this test's job and
+    the assertions would describe the wrong document. The committed
+    session's teardown deletes the rows again, child-first.
     """
-    db_session.execute(
+    session = committed_db_session
+    session.execute(
         update(JobRow)
         .where(JobRow.status.in_((JobStatus.PENDING, JobStatus.RETRY_SCHEDULED, JobStatus.LEASED)))
         .values(status=JobStatus.CANCELLED)
     )
-    document = _seed_document(db_session)
-    user = db_session.execute(
+    document = _seed_document(session)
+    user = session.execute(
         select(User).where(User.organization_id == document.organization_id)
     ).scalar_one()
     settings = _settings()
-    create_extraction_job(db_session, user, str(document.id), f"k-{str(document.id)[:8]}", settings)
-    db_session.commit()
+    create_extraction_job(session, user, str(document.id), f"k-{str(document.id)[:8]}", settings)
+    session.commit()
     return document
 
 

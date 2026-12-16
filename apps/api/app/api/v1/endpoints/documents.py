@@ -25,17 +25,26 @@ Phase 9D adds ``GET /documents/summary``: the org's document counts by
 status, computed by one GROUP BY and summed into the dashboard's four
 buckets. Registered before the ``/{document_id}`` route so "summary" is
 a path, not a document id that happens to spell a word.
+
+Phase 11.5 makes the reads role-aware: the list and the summary resolve
+a ``scope`` server-side from the caller's capabilities
+(``resolve_document_scope``) and narrow the WHERE clause with it —
+admin reads all, uploader/reviewer their own uploads, viewer the
+approved output. The single-document reads get the same guarantee for
+the one scope that needs it: a caller whose scope is 'approved' finds a
+non-approved document by id exactly as findable as another org's — a
+404, never a 403 that would confirm its existence.
 """
 
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import require_roles
+from app.auth.dependencies import require_roles, resolve_document_scope
 from app.config import get_settings
 from app.db.models import Document, User
 from app.db.session import get_db
-from app.domain.enums import RoleName
+from app.domain.enums import DocumentStatus, RoleName
 from app.errors import NotFoundException
 from app.schemas.documents import (
     ConfirmUploadRequest,
@@ -59,19 +68,37 @@ router = APIRouter()
 READ_ROLES = [RoleName.ADMIN, RoleName.REVIEWER, RoleName.UPLOADER, RoleName.VIEWER]
 
 
+def _scoped_document(db: Session, user: User, document_id: str) -> Document | None:
+    """One document row, org-scoped, approved-only for 'approved'-scope callers.
+
+    Uploaders and reviewers keep the org-wide detail read: the review
+    workflow sends a reviewer to documents they did not upload. Only the
+    'approved' scope (viewer) narrows the row itself — a viewer's whole
+    readable world is approved output, so a pending document is as absent
+    as a foreign org's.
+    """
+    filters = [
+        Document.id == document_id,
+        Document.organization_id == user.organization_id,
+    ]
+    if resolve_document_scope(db, user) == "approved":
+        filters.append(Document.status == DocumentStatus.APPROVED)
+    return db.execute(select(Document).where(*filters)).scalar_one_or_none()
+
+
 @router.get("/summary", response_model=DocumentsSummaryOut)
 def get_documents_summary(
     user: User = Depends(require_roles(READ_ROLES)),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> DocumentsSummaryOut:
-    """Return the organization's document counts by status and bucket.
+    """Return the caller's document counts by status and bucket, scope-resolved.
 
     The dashboard's stat strip read: one GROUP BY produces every number
-    the strip shows, org-scoped by the signed-in user's organization. No
-    document body ever crosses the wire — counts are metadata, and every
-    role may read them.
+    the strip shows, org-scoped by the signed-in user's organization and
+    since Phase 11.5 scope-narrowed to what the caller may read — every
+    role gets an honest summary, not the same one.
     """
-    return documents_summary(db, user)
+    return documents_summary(db, user, resolve_document_scope(db, user))
 
 
 @router.get("", response_model=DocumentsListOut)
@@ -80,13 +107,15 @@ def get_documents(
     user: User = Depends(require_roles(READ_ROLES)),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> DocumentsListOut:
-    """List the organization's documents, newest first, one page.
+    """List the caller's documents for their scope, newest first, one page.
 
-    The list is org-scoped by the signed-in user's organization — a
-    client never chooses whose documents it sees. All four roles may
-    read it; pagination is validated by the query model's clamps.
+    The scope is resolved server-side from the caller's capabilities —
+    admin reads the org's documents, uploader/reviewer their own uploads,
+    viewer the approved output — so a client never chooses, and can never
+    widen, whose documents it sees. Pagination is validated by the query
+    model's clamps.
     """
-    return list_documents(db, user, query)
+    return list_documents(db, user, query, resolve_document_scope(db, user))
 
 
 @router.get("/{document_id}", response_model=DocumentOut)
@@ -95,20 +124,16 @@ def get_document(
     user: User = Depends(require_roles(READ_ROLES)),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> DocumentOut:
-    """Fetch one document's metadata by ID, org-scoped.
+    """Fetch one document's metadata by ID, org- and scope-checked.
 
     The detail read behind the review screen: header facts (file name,
     status, page count) and nothing more — fields, audit, exports, and
     the latest job live on their own endpoints, so this response stays
-    cacheable metadata. A document outside the caller's org is a 404,
-    never a 403 that would confirm its existence.
+    cacheable metadata. A document outside the caller's org — or, for a
+    viewer, outside the approved output — is a 404, never a 403 that
+    would confirm its existence.
     """
-    document = db.execute(
-        select(Document).where(
-            Document.id == document_id,
-            Document.organization_id == user.organization_id,
-        )
-    ).scalar_one_or_none()
+    document = _scoped_document(db, user, document_id)
     if document is None:
         raise NotFoundException(details={"document_id": document_id})
     return DocumentOut.model_validate(document)
@@ -127,14 +152,11 @@ def download_document(
     storage provider's ``download_file`` carries them at this product's
     ≤10 MB demo scale (the documented four-operation contract — no
     signed-read-URL method exists to redirect to). Org scoping follows
-    the detail read: a foreign document is a 404.
+    the detail read — and since Phase 11.5 the viewer's approved-only
+    scope follows it too: a viewer cannot pull the bytes of a document
+    that has not been approved. A foreign document is a 404.
     """
-    document = db.execute(
-        select(Document).where(
-            Document.id == document_id,
-            Document.organization_id == user.organization_id,
-        )
-    ).scalar_one_or_none()
+    document = _scoped_document(db, user, document_id)
     if document is None:
         raise NotFoundException(details={"document_id": document_id})
 
@@ -178,5 +200,4 @@ def confirm_document_upload(
     job durable together.
     """
     response = confirm_upload(db, user, req, get_settings(), storage)
-    db.commit()
     return response

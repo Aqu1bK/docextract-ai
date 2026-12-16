@@ -21,12 +21,20 @@ class AuditLogOut(BaseModel):
 
     ``actor_user_id`` is nullable because some audited actions are
     system-initiated (a worker finishing a job); the actor is whoever
-    held the pen, human or process.
+    held the pen, human or process. ``organization_id`` scopes every
+    consumer of the trail — a client rendering the activity feed groups
+    by it and a per-user activity read links rows to their actor through
+    it — and both must survive serialization: a field absent from the
+    response model is dropped by Pydantic even when the ORM row carries
+    it, which is exactly how the activity tests' ``KeyError:
+    'actor_user_id'`` happened.
     """
 
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    organization_id: uuid.UUID
+    actor_user_id: uuid.UUID | None = None
     action: str
     entity_type: str
     entity_id: str

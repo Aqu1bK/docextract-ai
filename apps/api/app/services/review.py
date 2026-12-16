@@ -1,9 +1,12 @@
+# docextract-ai/apps/api/app/services/review.py
+
 """Review service: human decisions on individually extracted fields.
 
 The review state machine per field is
-``pending -> accepted | corrected | rejected`` (terminal for this phase):
-an accepted or corrected field carries a human-endorsed value, a rejected
-field carries no value at all, and only ``pending`` may transition. Two
+``pending <-> accepted | corrected | rejected`` while the document is
+reviewable: an accepted or corrected field carries a human-endorsed value,
+a rejected field carries no value at all, and only ``reverted`` reopens a
+rejected one (back to ``pending`` with the machine value restored). Two
 invariants make the trail worth reading later:
 
 1. The machine's original value is never overwritten: the first human edit
@@ -14,6 +17,12 @@ invariants make the trail worth reading later:
    reason) and an audit row (the who/when/from-where) in the SAME
    transaction as the edit itself: commit together or not at all.
 
+Above the field machine sits the document verdict: once a document is
+approved or rejected, its fields are the certified record of that verdict
+and become immutable — every mutation below checks the document's status
+first and answers ``VERDICT_CLOSED`` otherwise, because the frontend's
+read-only rendering is a UX affordance, never the enforcement.
+
 Edits run under ``SELECT ... FOR UPDATE`` so two reviewers opening the same
 field at the same time serialize: the second request re-reads the state the
 first committed and sees ``field_not_pending`` instead of silently
@@ -21,13 +30,14 @@ double-editing.
 """
 
 import datetime
+import uuid
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Document, ExtractedField, ReviewAction, User
-from app.domain.enums import FieldReviewStatus
-from app.errors import NotFoundException, ValidationException
+from app.db.models import Document, ExtractedField, ExtractionJob, ReviewAction, User
+from app.domain.enums import DocumentStatus, FieldReviewStatus
+from app.errors import NotFoundException, ValidationException, VerdictClosedException
 from app.services.audit import write_audit_log
 
 # A field that already carries a terminal human verdict (accepted or
@@ -41,13 +51,34 @@ RESOLVED_STATUSES: tuple[FieldReviewStatus, ...] = (
     FieldReviewStatus.REJECTED,
 )
 
+# The document statuses under which a field may still be decided. This is
+# the same pair approval.py gates its verdicts on, imported here as the
+# review surface's own statement of it: the two services must agree, and
+# each says so at its own boundary.
+REVIEWABLE_STATUSES: tuple[DocumentStatus, ...] = (
+    DocumentStatus.NEEDS_REVIEW,
+    DocumentStatus.READY_FOR_REVIEW,
+)
+
+
+def _as_uuid(value: str) -> uuid.UUID:
+    """Coerce a path-parameter id to UUID (the DB column binds UUID objects)."""
+    return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+
 
 def list_document_fields(db: Session, user: User, document_id: str) -> list[ExtractedField]:
-    """Return every extracted field of one document, ordered by field_key.
+    """Return the latest job's extracted fields, ordered by field_key.
 
     Ownership is the organization match, and a foreign document is a 404
     (same convention as every org-scoped read here): a 403 would confirm
     the document exists in another tenant.
+
+    Fields are scoped to the LATEST job (newest created_at): re-extraction
+    appends a new job's rows rather than overwriting the old ones, so an
+    unscoped query would show a re-extracted document twice — the old
+    verdicts and the new machine values interleaved. The latest job owns
+    what the reviewer sees; earlier runs stay in the table for the audit
+    history they already are.
 
     Args:
         db: The request-scoped session.
@@ -55,25 +86,34 @@ def list_document_fields(db: Session, user: User, document_id: str) -> list[Extr
         document_id: Path parameter document id.
 
     Returns:
-        All fields for the document, alphabetical by field_key so the
-        review UI renders a stable order across polls.
+        The latest job's fields for the document, alphabetical by
+        field_key so the review UI renders a stable order across polls.
 
     Raises:
         NotFoundException: Document absent or outside the caller's org.
     """
     document = db.execute(
         select(Document).where(
-            Document.id == document_id,
+            Document.id == _as_uuid(document_id),
             Document.organization_id == user.organization_id,
         )
     ).scalar_one_or_none()
     if document is None:
         raise NotFoundException(details={"document_id": str(document_id)})
 
+    latest_job = db.execute(
+        select(ExtractionJob)
+        .where(ExtractionJob.document_id == document.id)
+        .order_by(ExtractionJob.created_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if latest_job is None:
+        return []
+
     return list(
         db.execute(
             select(ExtractedField)
-            .where(ExtractedField.document_id == document.id)
+            .where(ExtractedField.job_id == latest_job.id)
             .order_by(ExtractedField.field_key)
         ).scalars()
     )
@@ -82,16 +122,17 @@ def list_document_fields(db: Session, user: User, document_id: str) -> list[Extr
 def _load_field_for_update_or_404(db: Session, user: User, field_id: str) -> ExtractedField:
     """Load one field row locked (FOR UPDATE) and verify ownership.
 
-    Shared by correct/accept/reject because the sequence is identical:
-    lock the row, verify the org through the field's own organization_id
-    (the column exists on the row; no join needed), 404 when absent. The
-    lock is taken on the SELECT so the state check below it reads a row
-    no concurrent transaction can be simultaneously editing.
+    Shared by correct/accept/reject/revert because the sequence is
+    identical: lock the row, verify the org through the field's own
+    organization_id (the column exists on the row; no join needed), 404
+    when absent. The lock is taken on the SELECT so the state check below
+    it reads a row no concurrent transaction can be simultaneously
+    editing.
     """
     field = db.execute(
         select(ExtractedField)
         .where(
-            ExtractedField.id == field_id,
+            ExtractedField.id == _as_uuid(field_id),
             ExtractedField.organization_id == user.organization_id,
         )
         .with_for_update()
@@ -99,6 +140,25 @@ def _load_field_for_update_or_404(db: Session, user: User, field_id: str) -> Ext
     if field is None:
         raise NotFoundException(details={"field_id": str(field_id)})
     return field
+
+
+def _ensure_document_reviewable(db: Session, field: ExtractedField) -> None:
+    """Raise VERDICT_CLOSED unless the field's document is reviewable.
+
+    The document row is read inside the caller's FOR UPDATE scope on the
+    field, so the verdict check and the field edit serialize against any
+    concurrent approval: an approve racing a field edit either sees the
+    edit's committed state or makes the edit see VERDICT_CLOSED — never
+    both landing silently.
+    """
+    document = db.get(Document, field.document_id)
+    if document is None or document.status not in REVIEWABLE_STATUSES:
+        raise VerdictClosedException(
+            details={
+                "document_id": str(field.document_id),
+                "document_status": document.status if document is not None else None,
+            }
+        )
 
 
 def _record_review(
@@ -147,12 +207,12 @@ def _record_review(
 def correct_field(
     db: Session, user: User, field_id: str, new_value: str, reason: str | None = None
 ) -> ExtractedField:
-    """Correct a pending field's value, preserving the machine original.
+    """Correct a reviewable field's value, preserving the machine original.
 
     The first edit copies the pipeline's value into ``original_value_text``
-    before overwriting ``value_text``; later edits on this phase's state
-    machine never happen (resolved fields are terminal), so the preserved
-    original is always the machine value, never a human intermediate.
+    before overwriting ``value_text``; a later correction (Phase 11.7)
+    only updates the human value, so the preserved original is always the
+    machine value, never a human intermediate.
 
     Args:
         db: The request-scoped session (caller owns commit/rollback).
@@ -166,9 +226,11 @@ def correct_field(
 
     Raises:
         NotFoundException: Field absent or outside the caller's org.
+        VerdictClosedException: Document's verdict is closed.
         ValidationException: Field already accepted or rejected.
     """
     field = _load_field_for_update_or_404(db, user, field_id)
+    _ensure_document_reviewable(db, field)
     if field.review_status in RESOLVED_STATUSES:
         raise ValidationException(details={"reason": "field_already_resolved"})
 
@@ -196,11 +258,12 @@ def correct_field(
 
 
 def accept_field(db: Session, user: User, field_id: str) -> ExtractedField:
-    """Accept a pending field's machine value unchanged.
+    """Accept a field's current value: the machine's, or the corrected one.
 
-    Acceptance is the reviewer saying "the machine got it right"; no value
-    changes, so ``original_value_text`` stays None — there is nothing human
-    to distinguish from machine yet.
+    Acceptance is the reviewer saying "this value is right": on a pending
+    field that endorses the machine value; on a corrected field (Phase
+    11.7) it endorses the human replacement and closes the correction.
+    An accepted field is read-only until a new correction reopens it.
 
     Args:
         db: The request-scoped session (caller owns commit/rollback).
@@ -212,18 +275,26 @@ def accept_field(db: Session, user: User, field_id: str) -> ExtractedField:
 
     Raises:
         NotFoundException: Field absent or outside the caller's org.
-        ValidationException: Field is not pending.
+        VerdictClosedException: Document's verdict is closed.
+        ValidationException: Field is already accepted or rejected.
     """
     field = _load_field_for_update_or_404(db, user, field_id)
-    if field.review_status != FieldReviewStatus.PENDING:
-        raise ValidationException(details={"reason": "field_not_pending"})
+    _ensure_document_reviewable(db, field)
+    if field.review_status in RESOLVED_STATUSES:
+        raise ValidationException(details={"reason": "field_not_pending_or_corrected"})
 
     field.review_status = FieldReviewStatus.ACCEPTED
     field.reviewed_by = user.id
     field.reviewed_at = datetime.datetime.now(tz=datetime.UTC)
 
     _record_review(
-        db, user, field, action="accepted", previous_value=None, new_value=None, reason=None
+        db,
+        user,
+        field,
+        action="accepted",
+        previous_value=None,
+        new_value=None,
+        reason=None,
     )
     return field
 
@@ -231,13 +302,15 @@ def accept_field(db: Session, user: User, field_id: str) -> ExtractedField:
 def reject_field(
     db: Session, user: User, field_id: str, reason: str | None = None
 ) -> ExtractedField:
-    """Reject a pending field: clear its value, preserve the machine original.
+    """Reject a reviewable field: clear its value, preserve the machine original.
 
     A rejected field exports no value, but the machine's attempt is kept
     in ``original_value_text`` — the reviewer saw something, decided it was
     wrong, and the record of what it was stays queryable for extraction
     quality analysis. All typed value columns are cleared so a rejected
-    field cannot leak a stale number/date/json into an export.
+    field cannot leak a stale number/date/json into an export. The only
+    way out of ``rejected`` is revert_field (Phase 11.7), which restores
+    the machine value and returns the field to ``pending``.
 
     Args:
         db: The request-scoped session (caller owns commit/rollback).
@@ -250,11 +323,13 @@ def reject_field(
 
     Raises:
         NotFoundException: Field absent or outside the caller's org.
-        ValidationException: Field is not pending.
+        VerdictClosedException: Document's verdict is closed.
+        ValidationException: Field is already accepted or rejected.
     """
     field = _load_field_for_update_or_404(db, user, field_id)
-    if field.review_status != FieldReviewStatus.PENDING:
-        raise ValidationException(details={"reason": "field_not_pending"})
+    _ensure_document_reviewable(db, field)
+    if field.review_status in RESOLVED_STATUSES:
+        raise ValidationException(details={"reason": "field_already_resolved"})
 
     old_value = field.value_text
     field.original_value_text = old_value
@@ -273,5 +348,60 @@ def reject_field(
         previous_value={"value_text": old_value},
         new_value={"value_text": None},
         reason=reason,
+    )
+    return field
+
+
+def revert_field(db: Session, user: User, field_id: str) -> ExtractedField:
+    """Revert a rejected field to its machine value and pending status.
+
+    Rejection cleared the value and kept the machine's attempt in
+    ``original_value_text``; revert is the reverse half of that pair —
+    the restored value IS the preserved original, so nothing is invented
+    and nothing is lost. ``original_value_text`` is cleared alongside:
+    after the revert the machine value sits in ``value_text`` again, and
+    a second preserved copy would be a lie about provenance (the field is
+    pending, no human edit has happened yet).
+
+    Allowed only from ``rejected``: an accepted or corrected field has a
+    human-endorsed value, and un-doing THAT decision is a new correction
+    (which itself preserves the machine original), not a revert. The
+    document must still be reviewable — the same verdict gate as every
+    other mutation.
+
+    Args:
+        db: The request-scoped session (caller owns commit/rollback).
+        user: The reviewer performing the revert.
+        field_id: Path parameter field id.
+
+    Returns:
+        The updated field row (status=pending, machine value restored).
+
+    Raises:
+        NotFoundException: Field absent or outside the caller's org.
+        VerdictClosedException: Document's verdict is closed.
+        ValidationException: Field is not rejected.
+    """
+    field = _load_field_for_update_or_404(db, user, field_id)
+    _ensure_document_reviewable(db, field)
+    if field.review_status != FieldReviewStatus.REJECTED:
+        raise ValidationException(details={"reason": "field_not_rejected"})
+
+    old_value = field.value_text
+    restored_value = field.original_value_text
+    field.value_text = restored_value
+    field.original_value_text = None
+    field.review_status = FieldReviewStatus.PENDING
+    field.reviewed_by = None
+    field.reviewed_at = None
+
+    _record_review(
+        db,
+        user,
+        field,
+        action="reverted",
+        previous_value={"value_text": old_value},
+        new_value={"value_text": restored_value},
+        reason=None,
     )
     return field

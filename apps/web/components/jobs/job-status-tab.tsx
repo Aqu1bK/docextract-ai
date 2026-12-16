@@ -3,9 +3,12 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { toast } from 'sonner';
 
 import { Badge } from '@/components/ui/badge';
-import { useExtractionStatus } from '@/lib/queries';
+import { Button } from '@/components/ui/button';
+import { can } from '@/lib/permissions';
+import { useExtractionStatus, useReextractDocument } from '@/lib/queries';
 
 /**
  * JobStatusTab — the queue's window: document status + latest job.
@@ -24,6 +27,16 @@ import { useExtractionStatus } from '@/lib/queries';
  * between "looks stuck" and "visibly alive" on a multi-minute LLM call.
  * A failed job pretty-prints the worker's structured error envelope
  * when the message parses as JSON.
+ *
+ * Phase 11.7 adds the per-document action: one button that retries a
+ * failed job or re-extracts a succeeded one — the per-document twin of
+ * the admin dashboard's bulk retry, for the reviewer staring at the
+ * failure instead of the list. Visibility is derived, not bespoke:
+ * `extractions:edit` (reviewer + admin; the same capability the field
+ * mutations gate on) decides whether the button renders at all, the
+ * job's status (failed / succeeded, and the document not
+ * verdict-closed) decides whether it is pressable, and the backend
+ * enforces both regardless (JOB_ACTIVE 409 while a run is in flight).
  */
 
 /**
@@ -110,10 +123,13 @@ function FailureMessage({ message }: { message: string }) {
 export interface JobStatusTabProps {
   /** The document whose extraction status is shown. */
   documentId: string;
+  /** The signed-in user's roles — gates the re-extract button's rendering. */
+  userRoles: string[];
 }
 
-export function JobStatusTab({ documentId }: JobStatusTabProps) {
+export function JobStatusTab({ documentId, userRoles }: JobStatusTabProps) {
   const { data, isPending, isError, refetch } = useExtractionStatus(documentId);
+  const reextract = useReextractDocument(documentId);
 
   // Hooks stay unconditional: the ticker is fed a null timestamp while
   // the query is pending, so it ticks only once a job is on screen.
@@ -146,6 +162,37 @@ export function JobStatusTab({ documentId }: JobStatusTabProps) {
 
   const isRunning = job !== null && job.status === 'running';
   const isRetryScheduled = job !== null && job.status === 'retry_scheduled';
+
+  // The per-document action (11.7): capability first (who may see it),
+  // then the pair of facts that make it pressable — a settled job
+  // (failed or succeeded) and a document whose verdict is closed.
+  // Hidden (not disabled) during uploaded/queued/processing and for
+  // callers without the capability: the hide pattern matches every
+  // other capability-gated control in the app.
+  //
+  // `failed` as a DOCUMENT status is not a closed verdict — it is the
+  // pipeline's own dead end, and the whole point of the retry button is
+  // to offer the way back out of it. Only the review verdicts close.
+  const mayReextract = can(userRoles, 'extractions:edit');
+  const verdictClosed = ['approved', 'rejected', 'archived'].includes(data.document_status);
+  const jobSettled = job !== null && (job.status === 'failed' || job.status === 'succeeded');
+  const showReextract = mayReextract && jobSettled && !verdictClosed;
+  const reextractLabel = job?.status === 'failed' ? 'Retry extraction' : 'Re-extract';
+
+  function handleReextract() {
+    reextract.mutate(undefined, {
+      onSuccess: () => {
+        toast.success(
+          job?.status === 'failed'
+            ? 'Extraction retry queued — the job runs again from a clean slate.'
+            : 'Re-extraction queued — fresh fields replace the current set when it completes.',
+        );
+      },
+      onError: (error) => {
+        toast.error(error instanceof Error ? error.message : 'Re-extraction failed.');
+      },
+    });
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -197,6 +244,17 @@ export function JobStatusTab({ documentId }: JobStatusTabProps) {
               ? "The run that produced this document's data."
               : 'This tab refreshes every few seconds until the pipeline settles.'}
           </p>
+
+          {showReextract ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={reextract.isPending}
+              onClick={handleReextract}
+            >
+              {reextract.isPending ? 'Queueing…' : reextractLabel}
+            </Button>
+          ) : null}
         </div>
       )}
     </div>

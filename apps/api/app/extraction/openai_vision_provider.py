@@ -422,7 +422,15 @@ class OpenAIVisionProvider(ExtractionProvider):
             # is an APIError subclass.
             raise
         except openai.RateLimitError as exc:
-            raise RateLimitedException(details={"reason": repr(exc)}) from exc
+            retry_after = None
+            if exc.response is not None:
+                try:
+                    retry_after = float(exc.response.headers.get("retry-after", ""))
+                except (TypeError, ValueError):
+                    retry_after = None
+            raise RateLimitedException(
+                details={"reason": repr(exc), "retry_after_seconds": retry_after}
+            ) from exc
         except openai.APITimeoutError as exc:
             raise LLMTimeoutException(details={"reason": repr(exc)}) from exc
         except openai.APIError as exc:

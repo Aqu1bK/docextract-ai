@@ -205,6 +205,8 @@ def confirm_upload(
         settings=settings,
     )
 
+    db.commit()
+
     logger.info(
         "document_confirmed",
         document_id=str(document.id),

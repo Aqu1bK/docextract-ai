@@ -23,7 +23,7 @@ EXPECTED_TABLES = frozenset(
         "roles",
         "users",
         "user_roles",
-        "organization_settings",
+        # "organization_settings",
         "documents",
         "document_pages",
         "extraction_jobs",
@@ -36,7 +36,7 @@ EXPECTED_TABLES = frozenset(
     }
 )
 
-EXPECTED_TABLE_COUNT = 14
+EXPECTED_TABLE_COUNT = 13
 
 
 @pytest.fixture(scope="session")

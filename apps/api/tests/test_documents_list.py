@@ -1,3 +1,5 @@
+# docextract-ai/apps/api/tests/test_documents_list.py
+
 """GET /documents — the Phase 9B read surface for the web Documents page.
 
 The list endpoint is org-scoping and pagination logic sitting between
@@ -40,13 +42,22 @@ def _seed_document(
     ordering test needs distinct timestamps — three inserts in one
     transaction share a database clock tick, and ties fall through to
     the id tiebreaker (random UUIDs, so not time-ordered).
+
+    The default status is APPROVED, not UPLOADED: since Phase 11.5 the
+    list resolves the caller's scope server-side, and a viewer's whole
+    readable world is approved output. These tests seed their documents
+    and then read them as a viewer (the least-privileged reader), so an
+    UPLOADED row is invisible to the very caller asserting on it — that
+    is the "0 results" failure, not a broken session. APPROVED keeps the
+    tests' intent (org scoping, ordering, pagination, every-role-reads)
+    while matching what the least-privileged caller may actually see.
     """
     document = Document(
         organization_id=org_id,
         uploaded_by=uploaded_by,
         file_name=name,
         content_type="application/pdf",
-        status=DocumentStatus.UPLOADED,
+        status=DocumentStatus.APPROVED,
         sha256="0" * 64,
         size_bytes=1024,
         page_count=1,

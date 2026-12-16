@@ -35,7 +35,7 @@ def get_extraction_provider() -> ExtractionProvider:
         from app.extraction.mock_provider import MockExtractionProvider
 
         return MockExtractionProvider()
-    if mode == "light_parser":
+    if mode in ("light_parser", "light"):
         from app.extraction.light_parser_provider import LightParserProvider
 
         return LightParserProvider()

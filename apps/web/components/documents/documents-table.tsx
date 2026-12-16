@@ -1,10 +1,11 @@
+// docextract-ai/apps/web/components/documents/documents-table.tsx
+
 'use client'
 
-import Link from 'next/link'
 import type { UseQueryResult } from '@tanstack/react-query'
 
 import { DocumentRow } from '@/components/documents/document-row'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import {
   Table,
   TableBody,
@@ -172,7 +173,12 @@ function ErrorPanel({ error, onRetry }: { error: unknown; onRetry: () => void })
   )
 }
 
-/** State 3 — empty. The register exists; nothing has been filed yet. */
+/** State 3 — empty. The register exists; nothing has been filed yet.
+ *
+ * (11.7) No button: the header's "Upload document" CTA is the one
+ * primary action for the page — a second one here duplicated the choice
+ * instead of shortening it. The one-sentence copy points up to it.
+ */
 function EmptyState() {
   return (
     <div className="flex flex-col items-center gap-3 border border-rule bg-paper px-6 py-16 text-center">
@@ -181,11 +187,8 @@ function EmptyState() {
       </p>
       <p className="text-base font-semibold text-ink">No documents yet</p>
       <p className="max-w-sm text-sm leading-relaxed text-ink/60">
-        Upload your first PDF and the pipeline will take it from there.
+        Click ‘Upload document’ above to add your first document.
       </p>
-      <Link href="/upload" className={cn(buttonVariants(), 'mt-1')}>
-        Upload a document
-      </Link>
     </div>
   )
 }

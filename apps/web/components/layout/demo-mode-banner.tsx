@@ -1,3 +1,5 @@
+// docextract-ai/apps/web/components/layout/demo-mode-banner.tsx
+
 'use client';
 
 import { Info } from 'lucide-react';

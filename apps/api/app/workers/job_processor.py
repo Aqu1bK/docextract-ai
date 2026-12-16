@@ -40,7 +40,7 @@ def _build_provider(
     constructor binding, Phase 6); the mock reads nothing. Storage
     download errors here propagate as-is for classification upstream.
     """
-    if job.mode == "light_parser":
+    if job.mode in ("light_parser", "light"):
         from app.extraction.light_parser_provider import LightParserProvider
 
         data = _download_document_bytes(document.storage_path)
@@ -94,9 +94,15 @@ async def process_job(session: Session, job: ExtractionJob, settings: Settings) 
     job.result_metadata = dict(result.metadata)
     session.flush()
 
-    if result.fields and any(
-        field.confidence < settings.CONFIDENCE_THRESHOLD for field in result.fields
-    ):
+    if not result.fields and not result.tables:
+        # Empty extraction = work-in-need, not approvable blank page
+        document.status = DocumentStatus.NEEDS_REVIEW
+        logger.warning(
+            "extraction_empty_payload",
+            job_id=str(job.id),
+            document_id=str(document.id),
+        )
+    elif any(field.confidence < settings.CONFIDENCE_THRESHOLD for field in result.fields):
         document.status = DocumentStatus.NEEDS_REVIEW
     else:
         document.status = DocumentStatus.READY_FOR_REVIEW

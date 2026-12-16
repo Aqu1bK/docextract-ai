@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import require_roles
+from app.auth.dependencies import require_capabilities, require_roles
 from app.db.models import AuditLog, Document, User
 from app.db.session import get_db
 from app.domain.enums import RoleName
@@ -39,11 +39,7 @@ router = APIRouter()
 @router.get("/logs", response_model=list[AuditLogOut])
 def get_org_audit_logs(
     query: DocumentsListQuery = Depends(),  # noqa: B008
-    user: User = Depends(  # noqa: B008
-        require_roles(  # noqa: B008
-            [RoleName.ADMIN, RoleName.REVIEWER, RoleName.UPLOADER, RoleName.VIEWER]
-        )
-    ),
+    user: User = Depends(require_capabilities(["audit:read"])),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[AuditLogOut]:
     """List the organization's audit logs across all entities, newest first.
@@ -54,6 +50,15 @@ def get_org_audit_logs(
     signed-in user's organization. The same rows, the same order, and
     the same response model as the per-document timeline — the org trail
     is that timeline widened, not a different view of history.
+
+    Gated on the ``audit:read`` capability (Phase 11.5 decision: the
+    org-wide register is admin oversight, and only the admin role holds
+    ``audit:read``) rather than on a role list, so the web app's
+    ``requiredCapability: 'audit:read'`` nav gate and this endpoint can
+    never disagree about who sees the trail. The per-document timeline
+    below stays part of the review surface — reviewers watch the history
+    of the document they are working — which is why the two routes do not
+    share one gate.
     """
     logs = (
         db.execute(

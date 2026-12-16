@@ -8,7 +8,7 @@ Importing every model module here ensures all tables register on the shared
 see the complete schema, not whichever modules happened to be loaded.
 """
 
-from app.db.models.core import Organization, Role, Setting, User, UserRole
+from app.db.models.core import Organization, Role, User, UserRole
 from app.db.models.documents import Document, DocumentPage
 from app.db.models.extraction import ExtractedField, ExtractedTable, ExtractionJob
 from app.db.models.governance import (

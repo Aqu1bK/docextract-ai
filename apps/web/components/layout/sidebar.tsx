@@ -5,7 +5,8 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
-import { navItems } from '@/components/layout/nav-items';
+import { navItems, type NavItem } from '@/components/layout/nav-items';
+import { can } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
 
 /**
@@ -21,6 +22,13 @@ import { cn } from '@/lib/utils';
  * (usePathname — "current" is no longer static), and the footer shows
  * the signed-in user's email + first role, both resolved server-side by
  * the (app) layout and passed down as props.
+ *
+ * Phase 11.5: the nav is capability-filtered (the hide pattern). An item
+ * whose requiredCapability the caller does not hold is not rendered at
+ * all — a Viewer never sees a grayed-out Upload that would only raise
+ * "why can't I click this?" — and the Administration group heading
+ * appears only when at least one of its items is visible (an empty
+ * "Administration" label would be the same tease, one level up).
  */
 export interface SidebarProps {
   /** Signed-in user's email (resolved by the (app) layout's session read). */
@@ -36,13 +44,22 @@ function initialsFromEmail(email: string): string {
   return localPart.slice(0, 2).toLowerCase();
 }
 
+/** The items this caller may actually navigate to. */
+function visibleNavItems(userRoles: string[]): NavItem[] {
+  return navItems.filter(
+    (item) => item.requiredCapability === undefined || can(userRoles, item.requiredCapability),
+  );
+}
+
 export function Sidebar({ userEmail, userRoles }: SidebarProps) {
   const pathname = usePathname();
 
-  const items = navItems.map((item) => ({
+  const items = visibleNavItems(userRoles).map((item) => ({
     ...item,
     current: pathname === item.href || pathname.startsWith(`${item.href}/`),
   }));
+  const primaryItems = items.filter((item) => item.group !== 'administration');
+  const administrationItems = items.filter((item) => item.group === 'administration');
 
   return (
     <aside className="flex h-full w-16 flex-col border-r border-rule bg-paper lg:w-60">
@@ -58,7 +75,7 @@ export function Sidebar({ userEmail, userRoles }: SidebarProps) {
       </div>
 
       <nav aria-label="Primary" className="flex flex-1 flex-col gap-1 p-2">
-        {items.map((item) => (
+        {primaryItems.map((item) => (
           <Link
             key={item.label}
             href={item.href}
@@ -75,6 +92,31 @@ export function Sidebar({ userEmail, userRoles }: SidebarProps) {
             <span className="hidden lg:inline">{item.label}</span>
           </Link>
         ))}
+
+        {administrationItems.length > 0 && (
+          <>
+            <p className="mt-4 hidden px-3 pb-1 text-[10px] font-medium uppercase tracking-widest text-ink-muted lg:block">
+              Administration
+            </p>
+            {administrationItems.map((item) => (
+              <Link
+                key={item.label}
+                href={item.href}
+                aria-current={item.current ? 'page' : undefined}
+                title={item.label}
+                className={cn(
+                  'flex h-9 items-center gap-3 px-3 text-sm transition-colors',
+                  item.current
+                    ? 'bg-paper-muted font-medium text-ink [box-shadow:inset_3px_0_0_var(--color-accent)]'
+                    : 'text-ink-muted hover:bg-paper-muted hover:text-ink',
+                )}
+              >
+                <item.icon className="size-4 shrink-0" />
+                <span className="hidden lg:inline">{item.label}</span>
+              </Link>
+            ))}
+          </>
+        )}
       </nav>
 
       {/* Signed-in user — email + role, resolved before the shell rendered. */}

@@ -17,6 +17,11 @@
  * document IDs). The typeface switch is a visual claim about provenance.
  * Wiring lives in lib/fonts.ts; bindings are in the @theme inline block.
  *
+ * Motion contract (Phase 11.5): one easing curve, two durations, one
+ * entrance animation. Tokens, not ad-hoc values, so every surface that
+ * moves moves the same way — and everything stops moving for callers
+ * who asked the OS to stop it (prefers-reduced-motion below).
+ *
  * There is no dark mode. This product is a paper document on a desk.
  */
 
@@ -64,6 +69,31 @@
   --radius-none: 0px;
   --radius-sm: 2px;
   --radius-md: 4px;
+
+  /* — Motion (Phase 11.5). The house easing curve and the only two
+     sanctioned durations: micro for things that follow the pointer,
+     state for things that change appearance. Everything slower than
+     state reads as lag; everything else is decoration. — */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --duration-micro: 120ms;
+  --duration-state: 200ms;
+
+  /* The one entrance animation: KPI tiles, panels, and toasts rise four
+     pixels into place once — no looping, no bouncing, a page that
+     settles. The keyframes live inside @theme so Tailwind v4 emits them
+     together with the animate-fade-rise utility. */
+  --animate-fade-rise: fade-rise 180ms ease-out 1;
+
+  @keyframes fade-rise {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
 }
 
 /*
@@ -99,5 +129,21 @@
   :focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;
+  }
+
+  /*
+   * Motion is a courtesy, not a requirement (Phase 11.5): callers who set
+   * the OS reduced-motion preference get every animation collapsed to
+   * effectively-instant — content still appears, nothing flies in.
+   */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }

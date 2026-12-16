@@ -1,6 +1,8 @@
+// docextract-ai/apps/web/components/documents/document-detail-view.tsx
+
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
 
@@ -13,7 +15,13 @@ import dynamic from 'next/dynamic';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { formatBytes } from '@/components/documents/document-row';
-import { useAuditLogs, useDocumentDetail, useDocumentFields } from '@/lib/queries';
+import {
+  useAuditLogs,
+  useDocumentDetail,
+  useDocumentFields,
+  useExtractionStatus,
+} from '@/lib/queries';
+import { useQueryClient } from '@tanstack/react-query';
 import { useDocumentDownloadUrl } from '@/lib/queries';
 
 /**
@@ -31,6 +39,16 @@ import { useDocumentDownloadUrl } from '@/lib/queries';
  * the documents router: it is fetched through a query hook (a signed
  * read) so the viewer re-renders when a refreshed URL arrives. Until
  * then the pane holds its loading frame.
+ *
+ * Phase 11.7 adds transition-driven invalidation: the status poll (the
+ * Job tab's own `useExtractionStatus`) keeps ticking while the document
+ * is mid-pipeline, and when the reported status crosses from a pipeline
+ * state into a reviewable one — the moment extraction's facts land —
+ * the view invalidates the document's fields, document, audit, and
+ * export queries once. The fields query itself is NOT a poll: it fetches
+ * at mount and after that only when this transition (or a mutation)
+ * says the facts changed, so a reviewer's open tab costs one poll, not
+ * two.
  */
 
 const PdfViewer = dynamic(
@@ -51,13 +69,70 @@ const TABS = [
 
 type TabKey = (typeof TABS)[number]['key'];
 
-export function DocumentDetailView({ documentId }: { documentId: string }) {
+/** Statuses the pipeline occupies before review (or terminal failure). */
+const PIPELINE_STATUSES = ['uploaded', 'queued', 'processing'] as const;
+
+/** Statuses under which the fields may be worked (the backend's pair). */
+const REVIEWABLE_STATUSES = ['needs_review', 'ready_for_review'] as const;
+
+/**
+ * The one-sentence status copy for the fields pane's waiting state —
+ * per phase, not one generic "queued" line, so a reviewer mid-pipeline
+ * and a reviewer at the verdict read what is actually true.
+ */
+function fieldsWaitCopy(status: string | undefined): string {
+  if (status === undefined) return 'Loading document…';
+  if ((PIPELINE_STATUSES as readonly string[]).includes(status)) {
+    return 'Extraction in progress — fields land here when it completes.';
+  }
+  if ((REVIEWABLE_STATUSES as readonly string[]).includes(status)) {
+    return 'Review the extracted fields below.';
+  }
+  // approved / rejected / failed / archived: the verdict (or failure) is closed.
+  return 'The review verdict is closed.';
+}
+
+export function DocumentDetailView({
+  documentId,
+  userRoles,
+}: {
+  documentId: string;
+  /** The signed-in user's roles (the page resolves them once, server-side). */
+  userRoles: string[];
+}) {
   const [tab, setTab] = useState<TabKey>('fields');
 
   const document = useDocumentDetail(documentId);
   const fields = useDocumentFields(documentId);
   const auditLogs = useAuditLogs(documentId);
   const downloadUrl = useDocumentDownloadUrl(documentId);
+  const extractionStatus = useExtractionStatus(documentId);
+  const queryClient = useQueryClient();
+
+  const documentStatus = extractionStatus.data?.document_status;
+  const previousStatusRef = useRef<string | undefined>(undefined);
+
+  // Transition-driven invalidation (11.7): when the status the poll
+  // reports moves from a pipeline state into a reviewable one, the
+  // pipeline has just delivered its facts — sweep the document's reads
+  // once, exactly at the flip. A ref (not state) holds the prior value:
+  // the comparison is this effect's own bookkeeping and must not render.
+  useEffect(() => {
+    const previous = previousStatusRef.current;
+    previousStatusRef.current = documentStatus;
+
+    if (
+      documentStatus !== undefined &&
+      previous !== undefined &&
+      (PIPELINE_STATUSES as readonly string[]).includes(previous) &&
+      (REVIEWABLE_STATUSES as readonly string[]).includes(documentStatus)
+    ) {
+      void queryClient.invalidateQueries({ queryKey: ['document-fields', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['document', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['audit-logs', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['exports', documentId] });
+    }
+  }, [documentStatus, documentId, queryClient]);
 
   if (document.isError) {
     return (
@@ -71,6 +146,7 @@ export function DocumentDetailView({ documentId }: { documentId: string }) {
   }
 
   const doc = document.data;
+  const statusForCopy = documentStatus ?? doc?.status;
 
   return (
     <div className="space-y-6">
@@ -145,13 +221,23 @@ export function DocumentDetailView({ documentId }: { documentId: string }) {
 
           <div className="border border-t-0 border-rule bg-paper p-4">
             {tab === 'fields' ? (
-              <FieldList fields={fields.data ?? []} documentId={documentId} />
+              fields.data !== undefined && fields.data.length > 0 ? (
+                <FieldList
+                  fields={fields.data}
+                  documentId={documentId}
+                  documentStatus={statusForCopy ?? ''}
+                />
+              ) : (
+                <p className="px-1 py-8 text-sm text-ink-muted">{fieldsWaitCopy(statusForCopy)}</p>
+              )
             ) : null}
             {tab === 'audit' ? <AuditTimeline logs={auditLogs.data ?? []} /> : null}
             {tab === 'export' ? (
               <ExportPanel documentId={documentId} documentStatus={doc?.status ?? ''} />
             ) : null}
-            {tab === 'job' ? <JobStatusTab documentId={documentId} /> : null}
+            {tab === 'job' ? (
+              <JobStatusTab documentId={documentId} userRoles={userRoles} />
+            ) : null}
           </div>
 
           {/* The document-level verdict lives below the tabs: it is the
@@ -159,7 +245,7 @@ export function DocumentDetailView({ documentId }: { documentId: string }) {
           <div className="mt-4">
             <DocumentActions
               documentId={documentId}
-              documentStatus={doc?.status ?? ''}
+              documentStatus={statusForCopy ?? ''}
               fields={fields.data ?? []}
             />
           </div>

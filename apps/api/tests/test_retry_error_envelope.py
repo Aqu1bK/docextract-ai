@@ -38,14 +38,17 @@ class FakeSession:
 
 def _make_job() -> SimpleNamespace:
     return SimpleNamespace(
-        id="job-1",
-        organization_id="org-1",
-        document_id="doc-1",
-        attempts=3,
-        status=None,
-        failed_at=None,
+        id="job-123",
+        organization_id="org-456",
+        document_id="doc-789",
+        attempts=0,
+        max_attempts=3,
+        status=JobStatus.RUNNING,
         error_code=None,
         error_message=None,
+        result_metadata={},  # ADD THIS LINE
+        failed_at=None,
+        scheduled_at=None,
     )
 
 

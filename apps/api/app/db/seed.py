@@ -10,6 +10,9 @@ errors.
 
 Supabase Auth demo accounts are created manually in Phase 4 and matched to
 these rows by email; the seed only owns the database side of that pairing.
+(The ``organization_settings`` upsert that used to close this function
+left in Phase 12.6 with the Settings feature — ADR-008: the table was
+dropped, and demo mode is an environment fact, not a database row.)
 """
 
 import argparse
@@ -19,7 +22,7 @@ from sqlalchemy import Connection, select, text
 from sqlalchemy.dialects import postgresql as pg
 from sqlalchemy.orm import Session
 
-from app.db.models import Organization, Role, Setting, User, UserRole
+from app.db.models import Organization, Role, User, UserRole
 
 DEMO_ORG_SLUG = "demo-org"
 DEMO_ORG_NAME = "Demo Organization"
@@ -39,6 +42,7 @@ DEMO_USERS = (
 )
 
 # Children first: no foreign key is left pointing at a row being deleted.
+# (12.6: organization_settings is gone with the table itself.)
 TRUNCATE_ORDER = (
     "review_actions",
     "extracted_fields",
@@ -47,7 +51,6 @@ TRUNCATE_ORDER = (
     "exports",
     "audit_logs",
     "usage_limits",
-    "organization_settings",
     "user_roles",
     "users",
     "roles",
@@ -63,7 +66,7 @@ def seed(session: Session) -> None:
     Args:
         session: A session bound to the migrated database.
     """
-    # Organization first: roles, users, and the setting all reference it.
+    # Organization first: roles and users all reference it.
     org_stmt = pg.insert(Organization).values(
         name=DEMO_ORG_NAME,
         slug=DEMO_ORG_SLUG,
@@ -122,21 +125,9 @@ def seed(session: Session) -> None:
         ],
     )
 
-    # Org settings: demo_mode_enabled=true, upserted on the composite PK.
-    setting_stmt = pg.insert(Setting).values(
-        organization_id=org_id,
-        key="demo_mode_enabled",
-        value_json={"value": True},
-    )
-    setting_stmt = setting_stmt.on_conflict_do_update(
-        constraint="pk_organization_settings",
-        set_={"value_json": setting_stmt.excluded.value_json},
-    )
-    session.execute(setting_stmt)
-
 
 def reset_demo(session: Session) -> None:
-    """Truncate all 14 tables in child-first order, then re-seed.
+    """Truncate all 13 tables in child-first order, then re-seed.
 
     Children are truncated before parents so no foreign key blocks a delete.
     ``TRUNCATE`` (not DELETE) also resets identity-free sequences and is one

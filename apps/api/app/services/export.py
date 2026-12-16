@@ -203,6 +203,13 @@ def generate_export(
         requested_by=user.id,
         format=format,
         status=ExportStatus.PENDING,
+        # Stamped here, not left to the column's server_default: PostgreSQL's
+        # now() is the TRANSACTION start time, so every row one transaction
+        # inserts shares one clock tick — two exports from one request scope
+        # (or any future batch writer) would tie on created_at and the
+        # register's "newest first" ORDER BY would be nondeterministic. The
+        # Python clock advances per call, exactly like completed_at below.
+        created_at=datetime.datetime.now(tz=datetime.UTC),
     )
     db.add(export)
     db.flush()

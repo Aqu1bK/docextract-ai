@@ -64,6 +64,7 @@ vi.mock('@/lib/queries', () => ({
   useAcceptField: () => ({ isPending: false }),
   useRejectField: () => ({ isPending: false }),
   useCorrectField: () => ({ isPending: false }),
+  useRevertField: () => ({ isPending: false }),
   useApproveDocument: () => ({ isPending: false }),
   useRejectDocument: () => ({ isPending: false }),
   useExports: () => ({ data: [], isPending: false, isError: false }),
@@ -91,7 +92,7 @@ function renderDetail() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <DocumentDetailView documentId={DOCUMENT.id} />
+     <DocumentDetailView documentId={DOCUMENT.id} userRoles={['reviewer']} />
     </QueryClientProvider>,
   );
 }

@@ -5,12 +5,17 @@
 The two-run structure is the whole point: the first run inserts, the
 second run proves every upsert held (on-conflict on the natural keys), and
 the counts after run two are the acceptance numbers from the phase spec.
+
+(12.6: the ``test_seed_sets_demo_mode_enabled`` test that used to close
+this module left with the Settings feature — ADR-008. The table was
+dropped, the seed no longer writes the row, and a test pinning a row
+that cannot exist would be a lie about the contract.)
 """
 
 import pytest
 from sqlalchemy import func, select
 
-from app.db.models import Organization, Role, Setting, User, UserRole
+from app.db.models import Organization, Role, User, UserRole
 from app.db.seed import seed
 
 
@@ -29,17 +34,6 @@ def test_seed_twice_is_idempotent(db_session) -> None:
     assert count(Role) == 4
     assert count(User) == 4
     assert count(UserRole) == 4
-
-
-def test_seed_sets_demo_mode_enabled(db_session) -> None:
-    """The org settings row demo_mode_enabled=true exists after seeding."""
-    seed(db_session)
-    db_session.commit()
-
-    value_json = db_session.execute(
-        select(Setting.value_json).where(Setting.key == "demo_mode_enabled")
-    ).scalar_one()
-    assert value_json == {"value": True}
 
 
 def test_seed_users_have_expected_emails(db_session) -> None:

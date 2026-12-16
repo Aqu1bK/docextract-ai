@@ -1,3 +1,5 @@
+# docextract-ai/apps/api/tests/test_approval_logic.py
+
 """Approval logic tests: the gate between review and export.
 
 Approval is the last human decision before data leaves the platform, so
@@ -269,4 +271,7 @@ class TestFieldResolution:
             headers=_headers(create_test_token("reviewer@t.dev")),
         )
         assert second.status_code == 400
-        assert second.json()["error"]["details"]["reason"] == "field_not_pending"
+        assert second.json()["error"]["code"] == "VALIDATION_ERROR"
+        # Phase 11.7 renamed the rejection reason: a field that is already
+        # accepted or corrected is refused with field_not_pending_or_corrected.
+        assert second.json()["error"]["details"]["reason"] == "field_not_pending_or_corrected"

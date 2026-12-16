@@ -39,8 +39,10 @@ function renderRow(field: FieldRecord) {
   const view = render(
     <FieldRow
       field={field}
+      documentStatus="needs_review"
       onAccept={onAccept}
       onReject={onReject}
+      onRevert={vi.fn()}
       onToggleCorrect={onToggleCorrect}
     />,
   );

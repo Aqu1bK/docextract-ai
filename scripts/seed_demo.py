@@ -1,3 +1,5 @@
+# docextract-ai/scripts/seed_demo.py
+
 """Seed the hosted demo with 2 sample documents and finished extractions.
 
 Called by ``reset_demo.py`` after it clears the database; also runnable
@@ -37,7 +39,8 @@ from app.db.models import Document, ExtractionJob, ExtractedField, ReviewAction,
 from app.db.seed import DEMO_ORG_SLUG, seed as seed_baseline  # noqa: E402
 from app.db.session import SessionLocal  # noqa: E402
 from app.domain.enums import DocumentStatus, FieldReviewStatus, JobStatus  # noqa: E402
-from app.storage.factory import get_storage_provider  # noqa: E402
+# from app.storage.factory import get_storage_provider  # noqa: E402
+from app.storage.factory import get_storage  # ✅ This is the real name
 
 logger = structlog.get_logger(__name__)
 
@@ -169,7 +172,7 @@ def seed_documents(session: Session) -> int:
 
         # 3) Fields: unique (document_id, job_id, field_key) dedupes re-runs.
         field_stmt = pg.insert(ExtractedField).on_conflict_do_nothing(
-            constraint="uq_extracted_fields_document_id_job_id_field_key"
+            index_elements=["document_id", "job_id", "field_key"]
         )
         session.execute(
             field_stmt,
@@ -183,7 +186,7 @@ def seed_documents(session: Session) -> int:
                     "value_text": value,
                     "confidence": confidence,
                     "source": "mock",
-                    "review_status": FieldReviewStatus.APPROVED.value,
+                    "review_status": FieldReviewStatus.ACCEPTED.value,
                     "reviewed_by": reviewer_id,
                 }
                 for key, label, value, confidence in sample["fields"]
@@ -214,7 +217,7 @@ def upload_seed_files() -> int:
         bytes are a valid, empty one-page PDF; the demo renders fields,
         not the page image, so visual fidelity is not a concern.
     """
-    provider = get_storage_provider()
+    provider = get_storage()
     uploaded = 0
     for sample in SAMPLE_DOCUMENTS:
         provider.upload_bytes(

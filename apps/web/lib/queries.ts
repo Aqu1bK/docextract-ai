@@ -2,7 +2,15 @@
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import type { ApiError, DocumentSummary, Paginated } from './api';
+import type {
+  ApiError,
+  AuditLogRecord,
+  DocumentSummary,
+  Paginated,
+  UserCreateRequest,
+  UserRecord,
+  UserUpdateRequest,
+} from './api';
 import { api } from './api';
 
 /**
@@ -28,6 +36,31 @@ import { api } from './api';
  * org-wide exports, org-wide audit) and extends the invalidation
  * sweeps of every verdict mutation so every screen showing the same
  * fact refreshes together.
+ *
+ * Phase 11.5 adds the admin operations hooks (failed jobs, retry,
+ * usage stats) and role-gates fetching with TanStack v5's `enabled`
+ * option: hooks are always called (React's rules of hooks) but only the
+ * workspace's config decides which ones actually fire, so a reviewer's
+ * dashboard never sends a request the backend would 403. The retry
+ * mutations sweep the same keys the verdict mutations do — a requeued
+ * job moves a document back into the pipeline, and every surface
+ * showing that fact must refresh with it.
+ *
+ * Phase 12 adds the administration hooks: the users roster (server-side
+ * filtered — one queryKey per filter set), the invite/edit/deactivate
+ * mutations (which also sweep the org audit trail, because every one of
+ * them writes a trail row), and the per-user activity read (enabled-
+ * gated: it only fires while the activity modal holds the user). The
+ * settings hooks were removed in 12.6 with the Settings feature itself
+ * (ADR-008) — and with them the app's only optimistic mutation, whose
+ * subject no longer exists.
+ *
+ * Phase 11.7 adds the UI-polish mutations: field revert (the undo half
+ * of reject — same sweep as the other field mutations) and the per-
+ * document re-extract (retry of a failed job, or a fresh run after a
+ * succeeded one), which sweeps the status poll, the document, its
+ * fields, the register, and the summary, because a document that
+ * re-enters the pipeline moves on every surface that shows its status.
  */
 
 /**
@@ -38,6 +71,10 @@ import { api } from './api';
  * next one loads instead of flashing the skeleton, and the
  * ``ApiError`` generic lets the error panel branch on
  * ``error.code`` (e.g. UNAUTHORIZED → redirect to /login).
+ *
+ * (11.5) The register is scoped server-side per role (all / own /
+ * approved); the same key serves one signed-in role's data, and the
+ * cache dies with the session.
  */
 export function useDocuments(params: { page?: number; pageSize?: number } = {}) {
   const page = params.page ?? 1;
@@ -245,6 +282,25 @@ export function useRejectField(documentId: string) {
   });
 }
 
+/**
+ * Revert a rejected field: restore the machine value, return to pending.
+ *
+ * Same sweep as the other field mutations — the row, the document, the
+ * trails — because a reopen changes exactly the facts those queries hold.
+ */
+export function useRevertField(documentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ fieldId }: { fieldId: string }) => api.revertField(fieldId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['document-fields', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['document', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['audit-logs', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['org-audit-logs'] });
+    },
+  });
+}
+
 /** Approve the document (the backend enforces the blocking conditions). */
 export function useApproveDocument(documentId: string) {
   const queryClient = useQueryClient();
@@ -293,6 +349,34 @@ export function useCreateExport(documentId: string) {
 }
 
 /**
+ * Retry or re-extract one document (the Job tab's per-document button).
+ *
+ * The sweep mirrors what the mutation changes: the status poll itself
+ * (the Job tab re-reads the reset/minted job — the response carries the
+ * new job, but the query cache holds the old one), the document and its
+ * fields (a document that re-enters the pipeline has no reviewable
+ * fields until the run completes; a re-extract replaces the field set
+ * the cache still holds), the register and summary (the document's
+ * status bucket moves back to in-pipeline), and the trails (the audit
+ * row the backend wrote beside the job).
+ */
+export function useReextractDocument(documentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.reextractDocument(documentId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['extraction-status', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['document', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['document-fields', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['documents'] });
+      void queryClient.invalidateQueries({ queryKey: ['documents-summary'] });
+      void queryClient.invalidateQueries({ queryKey: ['audit-logs', documentId] });
+      void queryClient.invalidateQueries({ queryKey: ['org-audit-logs'] });
+    },
+  });
+}
+
+/**
  * One completed export's file as a blob URL, for the row's save action.
  *
  * The same bearer-header constraint as the source PDF: the download
@@ -319,7 +403,7 @@ export function useExportDownloadUrl(documentId: string, exportId: string) {
 // updates every other screen that shows the same fact.
 // ----------------------------------------------------------------------
 
-/** The org's document counts — one summary object, no page key. */
+/** The caller's document counts — one summary object, no page key. */
 export function useDocumentsSummary() {
   return useQuery({
     queryKey: ['documents-summary'],
@@ -327,11 +411,20 @@ export function useDocumentsSummary() {
   });
 }
 
-/** The org's reviewable documents, keyed by page like the register. */
-export function useReviewQueue(skip = 0, limit = 20) {
+/**
+ * The org's reviewable documents, keyed by page like the register.
+ *
+ * (11.5) The endpoint now requires `documents:view_queue` (reviewer +
+ * admin), so `enabled` defaults to true for those callers and the
+ * dashboard passes false for workspaces that never show the queue —
+ * TanStack v5's `enabled: false` keeps the hook mounted (rules of
+ * hooks) without ever firing a request the backend would 403.
+ */
+export function useReviewQueue(skip = 0, limit = 20, enabled = true) {
   return useQuery({
     queryKey: ['review-queue', skip, limit],
     queryFn: () => api.getReviewQueue({ skip, limit }),
+    enabled,
   });
 }
 
@@ -348,5 +441,180 @@ export function useOrgAuditLogs(skip = 0, limit = 20) {
   return useQuery({
     queryKey: ['org-audit-logs', skip, limit],
     queryFn: () => api.getOrgAuditLogs({ skip, limit }),
+  });
+}
+
+// ----------------------------------------------------------------------
+// Phase 11.5 — the admin operations surface: failed-job triage and the
+// usage stats. Every hook takes TanStack v5's `enabled` flag because the
+// dashboard mounts one component for all four roles: the admin workspace
+// enables them, the others never fire them (and never see a 403).
+// ----------------------------------------------------------------------
+
+/** The failed-job triage list plus both counts (hero metric + panel). */
+export function useFailedJobs(enabled = true) {
+  return useQuery({
+    queryKey: ['admin-failed-jobs'],
+    queryFn: () => api.getFailedJobs(),
+    enabled,
+  });
+}
+
+/** Unique users with recorded activity in the trailing week. */
+export function useActiveUsersStat(enabled = true) {
+  return useQuery({
+    queryKey: ['admin-active-users'],
+    queryFn: () => api.getActiveUsersStat(),
+    enabled,
+  });
+}
+
+/** Total storage the org's documents occupy. */
+export function useStorageUsedStat(enabled = true) {
+  return useQuery({
+    queryKey: ['admin-storage-used'],
+    queryFn: () => api.getStorageUsedStat(),
+    enabled,
+  });
+}
+
+/**
+ * Retry one failed job.
+ *
+ * The sweep covers every surface the retry moves: the triage list
+ * itself (the job left it), the register and summary (the document
+ * re-enters the pipeline as queued), and the review queue (a document
+ * that was failed is not reviewable, but its return to the pipeline
+ * eventually makes it so).
+ */
+export function useRetryJob() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (jobId: string) => api.retryJob(jobId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin-failed-jobs'] });
+      void queryClient.invalidateQueries({ queryKey: ['documents'] });
+      void queryClient.invalidateQueries({ queryKey: ['documents-summary'] });
+    },
+  });
+}
+
+/**
+ * Retry every currently-failed job as one action (the admin hero button).
+ *
+ * The mutation takes the job ids as its input (the component passes the
+ * list it already holds) and requeues them in parallel; a partial
+ * failure rejects the whole mutation, which is the honest outcome for a
+ * button whose contract is "retry failed jobs" — the sweep on success
+ * refreshes the panel so only the genuinely un-retryable remain.
+ */
+export function useRetryAllFailedJobs() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (jobIds: string[]) => {
+      await Promise.all(jobIds.map((jobId) => api.retryJob(jobId)));
+      return jobIds.length;
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin-failed-jobs'] });
+      void queryClient.invalidateQueries({ queryKey: ['documents'] });
+      void queryClient.invalidateQueries({ queryKey: ['documents-summary'] });
+    },
+  });
+}
+
+// ----------------------------------------------------------------------
+// Phase 12 — the administration surface: users.
+//
+// No `enabled` flags on the users hooks (unlike the 11.5 admin stats):
+// those hooks serve dashboard workspaces mounted for every role, while
+// UsersView only renders behind a server guard that already checked the
+// capability — a viewer's browser never mounts this code, so the hook
+// cannot fire a request the backend would 403. The activity read is the
+// exception: it takes `enabled` because it is opened from a row action,
+// not by the page itself. (12.6: the settings hooks were removed with
+// the feature.)
+// ----------------------------------------------------------------------
+
+/**
+ * The org's user roster, keyed by filter set.
+ *
+ * Every distinct (search, role, status) combination caches separately,
+ * so retyping back to a previous search is instant; the filters are
+ * sent to the backend, which applies them in the WHERE clause — the
+ * client never receives a broader list to filter itself.
+ */
+export function useUsers(
+  params: { search?: string; role?: UserCreateRequest['role']; status?: 'active' | 'inactive' } = {},
+) {
+  const search = params.search ?? '';
+  const role = params.role ?? '';
+  const status = params.status ?? '';
+  return useQuery<UserRecord[], ApiError>({
+    queryKey: ['users', search, role, status],
+    queryFn: () => api.getUsers(params),
+  });
+}
+
+/**
+ * Invite one user (the invite form's submit).
+ *
+ * Sweeps the roster and the org audit trail: the invite is itself a
+ * trail row, and the audit screen should show it on its next render.
+ */
+export function useCreateUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: UserCreateRequest) => api.createUser(data),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['users'] });
+      void queryClient.invalidateQueries({ queryKey: ['org-audit-logs'] });
+    },
+  });
+}
+
+/**
+ * Change one user's role and/or status (the edit modal, the activate
+ * action). Same sweep as the invite: both surfaces show the result.
+ */
+export function useUpdateUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ userId, data }: { userId: string; data: UserUpdateRequest }) =>
+      api.updateUser(userId, data),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['users'] });
+      void queryClient.invalidateQueries({ queryKey: ['org-audit-logs'] });
+    },
+  });
+}
+
+/**
+ * Soft-delete one user (deactivation — the backend keeps the row and
+ * every audit fact). Sweeps the roster and the trail like the others.
+ */
+export function useDeleteUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (userId: string) => api.deleteUser(userId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['users'] });
+      void queryClient.invalidateQueries({ queryKey: ['org-audit-logs'] });
+    },
+  });
+}
+
+/**
+ * One user's recorded actions, keyed by user, gated by the modal's state.
+ *
+ * `enabled` follows whether the activity modal is open for this user:
+ * the hook stays mounted (rules of hooks) but only fires while the
+ * rows are actually on screen.
+ */
+export function useUserActivity(userId: string, enabled: boolean) {
+  return useQuery<AuditLogRecord[], ApiError>({
+    queryKey: ['user-activity', userId],
+    queryFn: () => api.getUserActivity(userId),
+    enabled,
   });
 }

@@ -1,3 +1,5 @@
+# docextract-ai/apps/api/app/services/approval.py
+
 """Approval service: the gate between review and export.
 
 A document may be approved only when every human-required question has a

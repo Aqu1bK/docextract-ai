@@ -1,212 +1,262 @@
+// docextract-ai/apps/web/components/dashboard/dashboard-view.tsx
+
 'use client';
 
 import Link from 'next/link';
+import { useEffect, useState } from 'react';
 
-import { useDocuments, useDocumentsSummary, useReviewQueue } from '@/lib/queries';
+import { FailedJobsPanel } from '@/components/dashboard/failed-jobs-panel';
+import { DefaultTable, type TableRow } from '@/components/dashboard/default-table';
+import { HeroKPI, KpiSkeleton, SecondaryKPI } from '@/components/dashboard/kpi';
+import { can } from '@/lib/permissions';
+import {
+  useActiveUsersStat,
+  useDocuments,
+  useDocumentsSummary,
+  useFailedJobs,
+  useReviewQueue,
+  useRetryAllFailedJobs,
+  useStorageUsedStat,
+} from '@/lib/queries';
+import {
+  getWorkspaceConfig,
+  metricValue,
+  type MetricSource,
+  type WorkspaceConfig,
+} from '@/lib/workspace';
 
 /**
- * DashboardView — the workspace's front page (Phase 9D).
+ * DashboardView — the workspace's front page, one shell, four jobs (Phase 11.5).
  *
- * Three honest surfaces, all server-computed:
- * - a stat strip of four hairline tiles whose numbers come from
- *   useDocumentsSummary (server-side GROUP BY, one round-trip — never
- *   a client-side count over a broader feed);
- * - an "Awaiting review" panel: the queue's top rows, each linking to
- *   the document's review screen, with the queue's own empty state
- *   (NOT the register's "upload your first PDF" copy — an empty queue
- *   is good news, not a task);
- * - a "Recent documents" panel: the register's first page, linking to
- *   detail.
+ * Before 11.5 this component rendered one fixed dashboard for every
+ * role. Now it renders whatever the caller's workspace config declares:
+ * a KPI band (one hero + secondary tiles), a default table, and the
+ * optional admin panel — `getWorkspaceConfig` picks the config by
+ * capability, and this file contains no role branches and no per-role
+ * JSX. All numbers come server-computed (the summary is scoped by the
+ * backend per role; the admin stats are admin endpoints), never
+ * aggregated client-side.
+ *
+ * Query gating follows TanStack v5's `enabled` pattern: hooks are always
+ * called (React's rules of hooks), but only the sources the config's
+ * metrics actually use ever fire — a reviewer's dashboard never sends a
+ * request the backend would 403.
+ *
+ * Hide vs. disable is deliberate (NN/g): the primary action is not
+ * rendered for roles that can never use it (a viewer has no CTA), while
+ * the admin's retry button is rendered but disabled when there is
+ * nothing to retry — the admin CAN retry; today there is nothing to.
  *
  * Numerals render in the mono font (machine facts, not prose). Loading
- * states are skeletons in the real tile shape so the layout never
- * jumps; the stat tiles link their surface (awaiting review → /review).
+ * states are skeletons in the real shapes so the layout never jumps.
  */
 
-const DASHBOARD_PAGE_SIZE = 5;
+const DASHBOARD_TABLE_LIMIT = 5;
 
-/** ISO timestamp → "Nov 20, 14:32" — the precision a worklist needs. */
-function formatTimestamp(iso: string): string {
-  const date = new Date(iso);
-  return date.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+/** Toast copy (Phase 11.5 microcopy contract; plural for the batch retry). */
+const RETRY_ALL_SUCCESS_TOAST = 'Jobs requeued — processing will restart shortly';
+const COMING_SOON_TOAST = 'Coming soon';
+const TOAST_VISIBLE_MS = 4000;
+
+export interface DashboardViewProps {
+  /** The caller's backend roles (GET /auth/me), resolved by the page. */
+  userRoles: string[];
+  /** Optional notice the page passes from searchParams (?notice=coming-soon). */
+  notice?: 'coming-soon';
 }
 
-/** One stat tile: mono numeral, hairline border, optional link. */
-function StatTile({
-  label,
-  value,
-  href,
-}: {
-  label: string;
-  value: number | null;
-  href?: string;
-}) {
-  const body = (
-    <>
-      <span className="font-mono text-3xl text-ink">{value ?? '—'}</span>
-      <span className="mt-1 block text-xs text-ink-muted">{label}</span>
-    </>
-  );
-  if (href !== undefined) {
-    return (
-      <Link
-        href={href}
-        className="block border border-rule bg-paper px-4 py-3 transition-colors hover:bg-paper-muted"
-      >
-        {body}
-      </Link>
-    );
-  }
-  return <div className="border border-rule bg-paper px-4 py-3">{body}</div>;
-}
-
-/** Four tiles in the summary's loading shape — no layout jump. */
-function StatTileSkeleton() {
+/** Toast with the same shape every surface uses; auto-dismisses. */
+function Toast({ message }: { message: string }) {
   return (
-    <>
-      {Array.from({ length: 4 }, (_, index) => (
-        <div key={index} className="border border-rule bg-paper px-4 py-3" aria-hidden>
-          <div className="h-8 w-10 bg-paper-muted" />
-          <div className="mt-2 h-3 w-20 bg-paper-muted" />
-        </div>
-      ))}
-    </>
+    <p
+      role="status"
+      aria-live="polite"
+      className="animate-fade-rise border border-rule bg-paper-muted px-4 py-2 text-sm text-ink"
+    >
+      {message}
+    </p>
   );
 }
 
-export function DashboardView() {
+export function DashboardView({ userRoles, notice }: DashboardViewProps) {
+  const config = getWorkspaceConfig(userRoles);
+
+  // Which queries this workspace actually shows — the config decides,
+  // so no role ever fires (and 403s on) an endpoint its job never reads.
+  const needsSource = (source: MetricSource | 'documents' | 'queue') =>
+    config.heroMetric.source === source ||
+    config.secondaryMetrics.some((metric) => metric.source === source) ||
+    config.table.source === source ||
+    (config.panel?.kind === 'failed-jobs' && source === 'failed-jobs');
+
   const summary = useDocumentsSummary();
-  const queue = useReviewQueue(0, DASHBOARD_PAGE_SIZE);
-  const recent = useDocuments({ page: 1, pageSize: DASHBOARD_PAGE_SIZE });
+  const documents = useDocuments({ page: 1, pageSize: DASHBOARD_TABLE_LIMIT });
+  const queue = useReviewQueue(0, DASHBOARD_TABLE_LIMIT, needsSource('queue'));
+  const failedJobs = useFailedJobs(needsSource('failed-jobs'));
+  const activeUsers = useActiveUsersStat(needsSource('active-users'));
+  const storage = useStorageUsedStat(needsSource('storage'));
+  const retryAll = useRetryAllFailedJobs();
+
+  // The coming-soon toast Users/Settings redirects land on; auto-dismisses.
+  const [toast, setToast] = useState<string | null>(
+    notice === 'coming-soon' ? COMING_SOON_TOAST : null,
+  );
+  useEffect(() => {
+    if (toast === null) return;
+    const timer = setTimeout(() => setToast(null), TOAST_VISIBLE_MS);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const data = {
+    summary: summary.data,
+    queue: queue.data,
+    failedJobs: failedJobs.data,
+    activeUsers: activeUsers.data,
+    storage: storage.data,
+  };
+
+  const bandPending =
+    (needsSource('summary') && summary.isPending) ||
+    (needsSource('queue') && queue.isPending) ||
+    (needsSource('failed-jobs') && failedJobs.isPending) ||
+    (needsSource('active-users') && activeUsers.isPending) ||
+    (needsSource('storage') && storage.isPending);
+
+  // The default table's rows, whichever source feeds it.
+  const tableQuery = config.table.source === 'queue' ? queue : documents;
+  const rows: TableRow[] =
+    config.table.source === 'queue'
+      ? (queue.data?.documents ?? []).map((document) => ({
+          id: document.id,
+          filename: document.file_name,
+          status: document.status,
+          created_at: document.created_at,
+        }))
+      : (documents.data?.items ?? []).map((document) => ({
+          id: document.id,
+          filename: document.filename,
+          status: document.status,
+          created_at: document.created_at,
+        }));
+
+  const failedJobCount = failedJobs.data?.jobs.length ?? 0;
+  const showPanel = config.panel !== undefined && can(userRoles, 'jobs:retry');
+  const showPrimaryAction = config.primaryAction !== undefined &&
+    can(userRoles, config.primaryAction.capability);
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
-        <p className="mt-1 text-sm text-ink-muted">
-          The workspace at a glance — pipeline load, review queue, and the latest arrivals.
-        </p>
-      </div>
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
+          <p className="mt-1 text-sm text-ink-muted">{config.headline}</p>
+        </div>
+
+        {showPrimaryAction && config.primaryAction !== undefined && (
+          <PrimaryAction
+            config={config}
+            failedJobCount={failedJobCount}
+            failedJobsPending={failedJobs.isPending}
+            retryPending={retryAll.isPending}
+            onRetryAll={() =>
+              retryAll.mutate(
+                (failedJobs.data?.jobs ?? []).map((job) => job.id),
+                { onSuccess: () => setToast(RETRY_ALL_SUCCESS_TOAST) },
+              )
+            }
+          />
+        )}
+      </header>
+
+      {toast !== null && <Toast message={toast} />}
 
       <div
         className="grid grid-cols-2 gap-4 lg:grid-cols-4"
-        aria-busy={summary.isPending}
-        aria-label="Document counts"
+        aria-busy={bandPending}
+        aria-label="Workspace metrics"
       >
-        {summary.isPending ? (
-          <StatTileSkeleton />
+        {bandPending ? (
+          <KpiSkeleton count={1 + config.secondaryMetrics.length} />
         ) : (
           <>
-            <StatTile label="Total documents" value={summary.data?.total ?? 0} />
-            <StatTile label="In pipeline" value={summary.data?.in_pipeline ?? 0} />
-            <StatTile label="Awaiting review" value={summary.data?.awaiting_review ?? 0} href="/review" />
-            <StatTile label="Approved" value={summary.data?.approved ?? 0} />
+            <HeroKPI
+              label={config.heroMetric.label}
+              value={metricValue(config.heroMetric, data)}
+              href={config.heroMetric.href}
+              format={config.heroMetric.format}
+            />
+            {config.secondaryMetrics.map((metric) => (
+              <SecondaryKPI
+                key={metric.key}
+                label={metric.label}
+                value={metricValue(metric, data)}
+                href={metric.href}
+                format={metric.format}
+              />
+            ))}
           </>
         )}
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section aria-label="Awaiting review" className="border border-rule bg-paper">
-          <div className="flex items-baseline justify-between border-b border-rule px-4 py-3">
-            <h2 className="text-sm font-medium text-ink">Awaiting review</h2>
-            <Link
-              href="/review"
-              className="text-xs text-accent underline-offset-4 hover:underline"
-            >
-              Open review queue
-            </Link>
-          </div>
-          {queue.isPending ? (
-            <div className="p-4" aria-label="Loading review queue">
-              {Array.from({ length: DASHBOARD_PAGE_SIZE }, (_, index) => (
-                <div key={index} className="mb-2 h-4 w-2/3 bg-paper-muted last:mb-0" />
-              ))}
-            </div>
-          ) : (queue.data?.documents.length ?? 0) === 0 ? (
-            <div className="px-4 py-6">
-              <p className="text-sm text-ink">Queue clear — nothing awaits review.</p>
-              <p className="mt-1 text-xs text-ink-muted">
-                Documents needing a human decision will appear here.
-              </p>
-            </div>
-          ) : (
-            <ul>
-              {(queue.data?.documents ?? []).map((document) => (
-                <li
-                  key={document.id}
-                  className="flex items-center justify-between gap-4 border-b border-rule px-4 py-2.5 last:border-b-0"
-                >
-                  <Link
-                    href={`/documents/${document.id}`}
-                    className="truncate font-mono text-xs text-ink underline-offset-4 hover:underline"
-                    title="Open review screen"
-                  >
-                    {document.file_name}
-                  </Link>
-                  <span className="shrink-0 text-xs text-ink-muted">
-                    {formatTimestamp(document.created_at)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+      <DefaultTable
+        title={config.table.title}
+        rows={rows}
+        loading={tableQuery.isPending}
+        error={tableQuery.isError}
+        onRetry={() => tableQuery.refetch()}
+        empty={config.table.emptyState}
+        seeAllHref={config.table.seeAllHref}
+        expectedRows={DASHBOARD_TABLE_LIMIT}
+      />
 
-        <section aria-label="Recent documents" className="border border-rule bg-paper">
-          <div className="flex items-baseline justify-between border-b border-rule px-4 py-3">
-            <h2 className="text-sm font-medium text-ink">Recent documents</h2>
-            <Link
-              href="/documents"
-              className="text-xs text-accent underline-offset-4 hover:underline"
-            >
-              Open register
-            </Link>
-          </div>
-          {recent.isPending ? (
-            <div className="p-4" aria-label="Loading recent documents">
-              {Array.from({ length: DASHBOARD_PAGE_SIZE }, (_, index) => (
-                <div key={index} className="mb-2 h-4 w-2/3 bg-paper-muted last:mb-0" />
-              ))}
-            </div>
-          ) : (recent.data?.items.length ?? 0) === 0 ? (
-            <div className="px-4 py-6">
-              <p className="text-sm text-ink">No documents yet.</p>
-              <p className="mt-1 text-xs text-ink-muted">
-                Upload a PDF to start the extraction pipeline —{' '}
-                <Link href="/upload" className="text-accent underline-offset-4 hover:underline">
-                  go to Upload
-                </Link>
-                .
-              </p>
-            </div>
-          ) : (
-            <ul>
-              {(recent.data?.items ?? []).map((document) => (
-                <li
-                  key={document.id}
-                  className="flex items-center justify-between gap-4 border-b border-rule px-4 py-2.5 last:border-b-0"
-                >
-                  <Link
-                    href={`/documents/${document.id}`}
-                    className="truncate font-mono text-xs text-ink underline-offset-4 hover:underline"
-                    title="Open review screen"
-                  >
-                    {document.filename}
-                  </Link>
-                  <span className="shrink-0 text-xs text-ink-muted">
-                    {formatTimestamp(document.created_at)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
+      {showPanel && <FailedJobsPanel />}
     </div>
+  );
+}
+
+/**
+ * The config's primary action: a link to the role's next step, or the
+ * admin's batch retry. Selected by the config's `kind`, never by a role
+ * check. The retry button is disabled — not hidden — while there are
+ * zero failed jobs: the admin can always retry; the state is what is
+ * empty (hide-vs-disable: role-gated things disappear, state-gated
+ * things gray out).
+ */
+function PrimaryAction({
+  config,
+  failedJobCount,
+  failedJobsPending,
+  retryPending,
+  onRetryAll,
+}: {
+  config: WorkspaceConfig;
+  failedJobCount: number;
+  failedJobsPending: boolean;
+  retryPending: boolean;
+  onRetryAll: () => void;
+}) {
+  const action = config.primaryAction;
+  if (action === undefined) return null;
+
+  if (action.kind === 'retry-failed-jobs') {
+    return (
+      <button
+        type="button"
+        disabled={failedJobsPending || failedJobCount === 0 || retryPending}
+        onClick={onRetryAll}
+        className="shrink-0 bg-accent px-4 py-2 text-sm text-paper transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-paper-muted disabled:text-ink-muted disabled:hover:bg-paper-muted"
+      >
+        {retryPending ? 'Retrying…' : action.label}
+      </button>
+    );
+  }
+
+  return (
+    <Link
+      href={action.href ?? '/dashboard'}
+      className="shrink-0 bg-accent px-4 py-2 text-sm text-paper transition-colors hover:bg-accent-hover"
+    >
+      {action.label}
+    </Link>
   );
 }

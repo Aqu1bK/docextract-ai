@@ -44,13 +44,20 @@ class AppException(Exception):
     message: str = "Internal server error."
     details: dict[str, Any]
 
-    def __init__(self, details: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        details: dict[str, Any] | None = None,
+        message: str | None = None,
+    ) -> None:
         """Create the exception with optional structured details.
 
         Args:
             details: Structured context; defaults to an empty dict.
+            message: Optional override for the class-level message.
         """
         self.details = details or {}
+        if message is not None:
+            self.message = message
         super().__init__(self.message)
 
 
@@ -232,6 +239,41 @@ class ApprovalBlockedException(AppException):
     message = "Document cannot be approved."
 
 
+class VerdictClosedException(AppException):
+    """The document's verdict is closed, so its fields are immutable.
+
+    Raised by every field-mutation endpoint when the document is not in a
+    reviewable status (needs_review / ready_for_review): an approved or
+    rejected document's fields are the certified record of the verdict,
+    so editing them after the fact would rewrite history without a trace.
+    The frontend derives its read-only state from the document status;
+    this is the server-side backstop that makes hiding the buttons a UX
+    decision rather than the enforcement (OWASP API1: the check that
+    matters runs on the object being acted on, per request).
+    """
+
+    status_code = 409
+    code = "VERDICT_CLOSED"
+    message = "Cannot modify fields on an approved/rejected document."
+
+
+class JobActiveException(AppException):
+    """A re-extraction was requested while a job is still in flight.
+
+    Raised by the re-extract endpoint when the latest job is pending,
+    leased, running, or retry-scheduled: re-extracting a document whose
+    pipeline is already active would enqueue a duplicate run against the
+    same document, so the caller is told to wait instead. Distinct from
+    ``JOB_ALREADY_EXISTS`` (the upload path's idempotency race) on
+    purpose: this is the deliberate user-facing rejection, that one is the
+    accidental-race outcome.
+    """
+
+    status_code = 409
+    code = "JOB_ACTIVE"
+    message = "Cannot re-extract while a job is already in progress."
+
+
 def _envelope_response(
     status_code: int, code: str, message: str, details: dict[str, Any] | list[Any]
 ) -> JSONResponse:
@@ -282,6 +324,5 @@ def unhandled_exception_handler(request: Request, exc: Exception) -> JSONRespons
         request_id=get_request_id(),
         path=request.url.path,
         error=repr(exc),
-        exc_info=True,
     )
     return _envelope_response(500, "INTERNAL_ERROR", "Unexpected server error.", {})

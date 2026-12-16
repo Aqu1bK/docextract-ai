@@ -1,3 +1,5 @@
+// docextract-ai/apps/web/proxy.ts
+
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
@@ -11,8 +13,8 @@ import { NextResponse, type NextRequest } from 'next/server';
  *    NextResponse.next()) — the refreshed cookies would otherwise be
  *    dropped, and every subsequent request would re-expire.
  * 2. Guard the (app) routes: an anonymous request for /dashboard,
- *    /documents, /upload, /review, /exports, /audit is redirected to
- *    /login before any server component renders.
+ *    /documents, /upload, /review, /exports, /audit, /users, /settings
+ *    is redirected to /login before any server component renders.
  *
  * Verification uses `auth.getUser()` — the call that revalidates the
  * token with the Supabase server — rather than `auth.getSession()`,
@@ -20,7 +22,10 @@ import { NextResponse, type NextRequest } from 'next/server';
  * assets so it runs exactly once per page/document request.
  *
  * Route list is explicit (not a "/dashboard" prefix test): (app) contains
- * six top-level areas, and an explicit list reads as the product's map.
+ * eight top-level areas, and an explicit list reads as the product's map.
+ * Authorization is NOT done here — middleware answers "is anyone signed
+ * in?"; the (app) pages answer "may this person see this surface?"
+ * (requireCapability in each page's server component).
  */
 const PROTECTED_ROUTES = [
   '/dashboard',
@@ -29,6 +34,8 @@ const PROTECTED_ROUTES = [
   '/review',
   '/exports',
   '/audit',
+  '/users',
+  '/settings',
 ];
 
 export async function proxy(request: NextRequest) {
@@ -76,4 +83,4 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: ['/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)'],
-};
+}

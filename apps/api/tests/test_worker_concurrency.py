@@ -20,14 +20,22 @@ from app.services.jobs import create_extraction_job
 from app.workers.runner import claim_job
 
 
-def _seed_document_with_job(db_session) -> Document:
-    """Insert org/user/document and one PENDING job (committed)."""
+def _seed_document_with_job(committed_db_session) -> Document:
+    """Insert org/user/document and one PENDING job (a real commit).
+
+    The SKIP LOCKED subject needs two claiming sessions that can both SEE
+    the queue row, so the seed must be committed outside the
+    savepoint-recipe ``db_session`` — a savepoint commit keeps the row
+    invisible to every other connection. The committing fixture's
+    teardown deletes the rows again, child-first.
+    """
+    session = committed_db_session
     org = Organization(name="Conc Org", slug=f"c-{uuid.uuid4().hex[:8]}", settings_json={})
-    db_session.add(org)
-    db_session.flush()
+    session.add(org)
+    session.flush()
     user = User(organization_id=org.id, email=f"c-{uuid.uuid4().hex[:6]}@t.dev", full_name="C Test")
-    db_session.add(user)
-    db_session.flush()
+    session.add(user)
+    session.flush()
     document = Document(
         organization_id=org.id,
         uploaded_by=user.id,
@@ -40,8 +48,8 @@ def _seed_document_with_job(db_session) -> Document:
         status=DocumentStatus.UPLOADED,
         parsing_mode="pending",
     )
-    db_session.add(document)
-    db_session.flush()
+    session.add(document)
+    session.flush()
     from app.config import Settings
 
     settings = Settings(
@@ -50,21 +58,19 @@ def _seed_document_with_job(db_session) -> Document:
         SUPABASE_JWT_SECRET="test-only-jwt-secret-not-a-real-credential",
         EXTRACTION_MODE="mock",
     )
-    create_extraction_job(
-        db_session, user, str(document.id), f"ck-{str(document.id)[:8]}", settings
-    )
-    db_session.commit()
+    create_extraction_job(session, user, str(document.id), f"ck-{str(document.id)[:8]}", settings)
+    session.commit()
     return document
 
 
 class TestSkipLocked:
     """Two workers, one job: exactly one claims it."""
 
-    def test_two_workers_one_job(self, db_session, db_engine) -> None:
+    def test_two_workers_one_job(self, db_session, committed_db_session) -> None:
         """Worker A claims; worker B (concurrent, other session) gets None."""
         from app.db.session import SessionLocal
 
-        document = _seed_document_with_job(db_session)
+        document = _seed_document_with_job(committed_db_session)
 
         session_a = SessionLocal()
         session_b = SessionLocal()
@@ -87,12 +93,12 @@ class TestSkipLocked:
         assert final_row.status == JobStatus.LEASED
         assert final_row.leased_by == "worker-a"
 
-    def test_two_workers_two_jobs(self, db_session) -> None:
+    def test_two_workers_two_jobs(self, db_session, committed_db_session) -> None:
         """With two runnable jobs, two concurrent workers take one each."""
         from app.db.session import SessionLocal
 
-        doc_one = _seed_document_with_job(db_session)
-        doc_two = _seed_document_with_job(db_session)
+        doc_one = _seed_document_with_job(committed_db_session)
+        doc_two = _seed_document_with_job(committed_db_session)
         target_documents = {doc_one.id, doc_two.id}
 
         session_a = SessionLocal()
