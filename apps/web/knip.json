@@ -1,8 +1,7 @@
 {
-  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "$schema": "https://unpkg.com/knip@5/schema.json"
   // Next.js App Router entries, vitest tests, and the eslint/prettier/tsc
-  // tooling are auto-detected by knip's plugins; only the non-conventional
-  // bits need stating: proxy.ts (renamed middleware) is an entry, and the
-  // documents/[id] route group uses brackets knip handles natively.
-  "ignoreDependencies": ["eslint-config-next"]
+  // tooling are auto-detected by knip's plugins — no overrides needed.
+  // Known keeps (docs/dead-code-register.md): lib/fonts.ts (CSS custom-
+  // property contract) and the supabase-server dual-name export.
 }
