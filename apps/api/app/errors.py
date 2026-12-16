@@ -217,14 +217,6 @@ class JobAlreadyExistsException(AppException):
     message = "An extraction job already exists for this document."
 
 
-class JobNotFoundException(AppException):
-    """No extraction job exists for the requested document."""
-
-    status_code = 404
-    code = "JOB_NOT_FOUND"
-    message = "No extraction job found for this document."
-
-
 class ApprovalBlockedException(AppException):
     """A blocking condition prevents approving the document.
 

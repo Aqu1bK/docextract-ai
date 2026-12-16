@@ -27,7 +27,7 @@ export type MetricSource =
   | 'storage'; // GET /admin/stats/storage (admin stat)
 
 /** The numbers the KPI band can show. */
-export type MetricKey =
+type MetricKey =
   | 'total'
   | 'in_pipeline'
   | 'awaiting_review'
@@ -51,7 +51,7 @@ export interface MetricSpec {
   format?: 'number' | 'bytes';
 }
 
-export interface PrimaryActionSpec {
+interface PrimaryActionSpec {
   label: string;
   /** Rendered only when the caller holds this capability (hide pattern). */
   capability: string;
@@ -60,7 +60,7 @@ export interface PrimaryActionSpec {
   href?: string;
 }
 
-export interface TableSpec {
+interface TableSpec {
   /** `documents` uses the register (server-side scoped); `queue` the review worklist. */
   source: 'documents' | 'queue';
   title: string;
@@ -70,7 +70,7 @@ export interface TableSpec {
   seeAllHref: string;
 }
 
-export type PanelKind = 'failed-jobs';
+type PanelKind = 'failed-jobs';
 
 export interface WorkspaceConfig {
   /** Which job's workspace this is — matches the capability that selects it. */

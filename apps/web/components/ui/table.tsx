@@ -45,19 +45,6 @@ function TableBody({ className, ...props }: React.ComponentProps<'tbody'>) {
   )
 }
 
-function TableFooter({ className, ...props }: React.ComponentProps<'tfoot'>) {
-  return (
-    <tfoot
-      data-slot="table-footer"
-      className={cn(
-        'border-t border-rule bg-ink/[0.03] font-medium [&>tr]:last:border-b-0',
-        className
-      )}
-      {...props}
-    />
-  )
-}
-
 /**
  * Row. `data-state="selected"` is honored (the shadcn contract) with a
  * slightly stronger ink wash than hover.
@@ -104,4 +91,4 @@ function TableCaption({ className, ...props }: React.ComponentProps<'caption'>) 
   )
 }
 
-export { Table, TableHeader, TableBody, TableFooter, TableHead, TableRow, TableCell, TableCaption }
+export { Table, TableHeader, TableBody, TableHead, TableRow, TableCell, TableCaption }

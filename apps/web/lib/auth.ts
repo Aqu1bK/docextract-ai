@@ -25,7 +25,7 @@ import { createSupabaseServerClient } from './supabase-server';
  */
 
 /** Shape returned by /auth/me — the backend's identity + roles + capabilities answer. */
-export interface BackendMe {
+interface BackendMe {
   user_id: string;
   email: string;
   full_name: string | null;

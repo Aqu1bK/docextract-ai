@@ -101,5 +101,3 @@ export function PdfViewer({ url }: PdfViewerProps) {
     </div>
   );
 }
-
-export { BASE_PAGE_WIDTH };

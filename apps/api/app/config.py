@@ -174,11 +174,6 @@ class Settings(BaseSettings):
         """Return the JWKS endpoint URL, defaulting to SUPABASE_URL + /.well-known/jwks.json."""
         return f"{self.SUPABASE_URL}/auth/v1/.well-known/jwks.json"
 
-    @property
-    def is_production(self) -> bool:
-        """Return True when the app runs with production settings applied."""
-        return self.ENVIRONMENT == "production"
-
     # ── Phase 11 (ADDED): demo detection for API-side behavior ──
     # The extraction mode is the single source of truth (ADR-001): mock IS
     # the demo. A separate DEMO_MODE boolean would be a second flag that

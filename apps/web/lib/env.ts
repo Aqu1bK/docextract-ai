@@ -102,5 +102,3 @@ export const env = {
   /** Parsed boolean — true when the demo banner should render. */
   demoMode: parsedEnv.NEXT_PUBLIC_DEMO_MODE === 'true',
 };
-
-export type Env = typeof env;

@@ -83,7 +83,7 @@ const REVIEWABLE_DOCUMENT_STATUSES = ['needs_review', 'ready_for_review'] as con
  * disabled with the verdict-closed affordance (aria-disabled + the muted
  * title that says why).
  */
-export interface FieldButtonStates {
+interface FieldButtonStates {
   accept: boolean;
   reject: boolean;
   revert: boolean;
@@ -104,7 +104,7 @@ export interface FieldButtonStates {
  * - rejected    → reject read-only; revert on (the undo of the rejection)
  * - verdict closed → everything read-only, revert included
  */
-export function fieldButtonStates(
+function fieldButtonStates(
   fieldStatus: string,
   documentStatus: string,
 ): FieldButtonStates {

@@ -78,18 +78,3 @@ export async function signOut() {
   const supabase = createClient();
   return supabase.auth.signOut();
 }
-
-/**
- * The signed-in user (id + email) as the browser sees it, or null.
- *
- * `getUser()` revalidates the token with Supabase rather than trusting
- * the cookie contents (see lib/auth.ts for why that distinction matters).
- */
-export async function getUser() {
-  const supabase = createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  return user;
-}

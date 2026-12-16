@@ -57,14 +57,14 @@ Legend — verdicts: `DELETE` (proven zero refs) · `DE-EXPORT` (symbol used int
 | 31 | components/review/document-actions.tsx:41 | `computeBlockers` | DE-EXPORT | used internally (:68) |
 | 32 | components/review/field-row.tsx:107 | `fieldButtonStates` | DE-EXPORT | used internally (:156); update docstring's testing-seam claim |
 | 33 | components/ui/badge.tsx:47 | `badgeVariants` | DE-EXPORT | internal only |
-| 34 | components/ui/card.tsx:93 | `CardAction` | DE-EXPORT | internal only (CardHeader grid) |
+| 34 | components/ui/card.tsx:93 | `CardAction` | DELETE (upgraded from DE-EXPORT) | zero internal composition use — eslint no-unused-vars after de-export proved the function fully dead |
 | 35 | components/ui/dropdown-menu.tsx:210 | `dropdownMenuItemVariants` | DE-EXPORT | internal only |
-| 36 | components/ui/table.tsx:107 | `TableFooter` | DE-EXPORT | internal only |
+| 36 | components/ui/table.tsx:107 | `TableFooter` | DELETE (upgraded from DE-EXPORT) | zero internal use — eslint-confirmed fully dead |
 | 37 | components/ui/button.tsx:47 | `ButtonProps` | DE-EXPORT | internal only |
 | 38 | lib/api.ts:22 | `ApiErrorEnvelope` | DE-EXPORT | internal only (:372) |
 | 39 | lib/auth.ts:28 | `BackendMe` | DE-EXPORT | internal only |
 | 40 | lib/workspace.ts:30,54,63,73 | `MetricKey`, `PrimaryActionSpec`, `TableSpec`, `PanelKind` | DE-EXPORT ×4 | internal only |
-| 41 | lib/api.ts:93 | `DocumentStatus` type | DELETE | zero refs in web/ (globals.css comment only) |
+| 41 | lib/api.ts:93 | `DocumentStatus` type | DE-EXPORT (corrected from DELETE — gate caught internal use at :98/:133) | internal only |
 | 42 | lib/env.ts:106 | `Env` type | DELETE | zero refs |
 | 43 | lib/auth-client.ts:88 | `getUser` | DELETE | zero importers (`supabase.auth.getUser()` method calls are unrelated) |
 | 44 | components/dashboard/kpi.tsx:22 | `formatBytes` | DELETE local + import canonical | used internally, but duplicates `document-row.tsx` `formatBytes` (which upload-view + detail-view already import) — dedupe to the canonical export |

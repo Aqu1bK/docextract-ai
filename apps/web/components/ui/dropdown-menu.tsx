@@ -207,5 +207,4 @@ export {
   DropdownMenuLabel,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  dropdownMenuItemVariants,
 }

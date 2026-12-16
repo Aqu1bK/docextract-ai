@@ -19,10 +19,6 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-# The closed vocabulary of extraction sources: which backend produced a
-# field. The confidence module maps each of these to a source quality.
-SOURCES = ("mock", "light_parser", "vision_llm")
-
 # The closed vocabulary of document types the classifier can predict.
 DOCUMENT_TYPES = ("invoice", "contract", "rfp", "bill_of_lading", "unknown")
 

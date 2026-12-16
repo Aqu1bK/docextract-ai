@@ -67,7 +67,6 @@ logger = structlog.get_logger(__name__)
 # validate_supabase_jwt.
 HS256_ALGORITHM = "HS256"
 ASYMMETRIC_ALGORITHMS = ("ES256", "RS256")
-SUPPORTED_ALGORITHMS = (HS256_ALGORITHM, *ASYMMETRIC_ALGORITHMS)
 
 # Supabase stamps "aud": "authenticated" on user tokens, but audience is
 # not a trust boundary for this API: authorization comes from the roles

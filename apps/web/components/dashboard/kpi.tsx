@@ -4,6 +4,8 @@
 
 import Link from 'next/link';
 
+import { formatBytes } from '@/components/documents/document-row';
+
 /**
  * The KPI band's two tiles (Phase 11.5).
  *
@@ -17,19 +19,6 @@ import Link from 'next/link';
  * A null value renders as "—": pending data and failed data both show
  * an honest placeholder rather than a guessed zero.
  */
-
-/** 1536 → "1.5 KB"; the one byte formatter every tile shares. */
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let value = bytes;
-  let unit = -1;
-  do {
-    value /= 1024;
-    unit += 1;
-  } while (value >= 1024 && unit < units.length - 1);
-  return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
-}
 
 interface KpiTileProps {
   label: string;

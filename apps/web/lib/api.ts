@@ -19,7 +19,7 @@ import { createClient } from './supabase-browser';
  */
 
 /** The backend's error envelope: { error: { code, message, details } }. */
-export interface ApiErrorEnvelope {
+interface ApiErrorEnvelope {
   error: { code: string; message: string; details: unknown };
 }
 
@@ -83,14 +83,12 @@ export interface ConfirmUploadResponse {
 }
 
 /**
- * Pipeline status values matching the backend's DocumentStatus enum.
- *
- * (9B) A closed union of the nine states a document moves through; the
- * register's badge map and the review-queue's WHERE clause both read
- * from this union, so a typo would fail at the type-check step rather
- * than ship as a silent string comparison.
+ * Pipeline status values matching the backend's DocumentStatus enum: a
+ * closed union of the nine states a document moves through, so a typo
+ * fails the type check instead of shipping as a silent string compare.
+ * Internal to this module — consumers read it off DocumentSummary.
  */
-export type DocumentStatus =
+type DocumentStatus =
   | 'uploaded'
   | 'queued'
   | 'processing'

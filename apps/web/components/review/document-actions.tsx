@@ -38,7 +38,7 @@ export interface DocumentActionsProps {
 const CONFIDENCE_THRESHOLD = 0.75;
 
 /** The two blocking conditions the backend's approval gate checks. */
-export function computeBlockers(fields: FieldRecord[]): string[] {
+function computeBlockers(fields: FieldRecord[]): string[] {
   const requiredUnresolved = fields.some(
     (field) => field.is_required && !['accepted', 'corrected'].includes(field.review_status),
   );
