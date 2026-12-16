@@ -278,7 +278,7 @@ docker compose -f docker/docker-compose.yml up --build
 
 Your API key never leaves your machine. See [docs/local-docker-mode-explanation.md](docs/local-docker-mode-explanation.md) for details.
 
-Key environment variables (full list in [.env.example](.env.example)): `EXTRACTION_MODE` (`mock` or `openai_vision`), `CONFIDENCE_THRESHOLD`, `MAX_UPLOAD_MB`, `MAX_PAGES`, `RETENTION_DAYS`, `VISION_MAX_PAGES`.
+Key environment variables (full list in [.env.example](.env.example)): `EXTRACTION_MODE` (`mock` or `openai_vision`), `CONFIDENCE_THRESHOLD`, `MAX_UPLOAD_MB`, `MAX_PAGES`, `RETENTION_DAYS`, `MAX_VISION_PAGES`.
 
 ## Project Structure
 

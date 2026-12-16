@@ -52,7 +52,7 @@ The public demo is explicit about what it is doing:
 Switching is configuration, not code, thanks to the Extraction Provider abstraction:
 
 1. Set `EXTRACTION_MODE=openai_vision` in the environment (`.env`).
-2. Provide `OPENAI_API_KEY` and `OPENAI_MODEL` (an OpenAI or OpenAI-compatible endpoint).
+2. Provide `OPENAI_API_KEY` and `OPENAI_VISION_MODEL` (an OpenAI or OpenAI-compatible endpoint).
 3. Restart the API and worker.
 
 No source code changes are required; the pipeline selects the provider from the environment at startup. Real AI usage is intended for Local Docker Mode (see [ADR-002](adr/ADR-002-local-docker-uses-real-vision-llm.md) and [local-docker-mode-explanation.md](local-docker-mode-explanation.md)) — running it on the public demo would reintroduce exactly the cost, timeout, privacy, and reliability problems described above.

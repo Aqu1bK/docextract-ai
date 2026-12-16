@@ -47,7 +47,7 @@ cp .env.example .env
 # Edit .env:
 #   EXTRACTION_MODE=openai_vision
 #   OPENAI_API_KEY=<your key>
-#   OPENAI_MODEL=<model name>
+#   OPENAI_VISION_MODEL=<model name>
 
 docker compose -f docker/docker-compose.yml up --build
 ```
@@ -62,9 +62,8 @@ Handy Makefile aliases: `make docker-up` (same as above), `make docker-down` (st
 
 Cost controls built into the configuration:
 
-- `VISION_MAX_PAGES=3` caps how many page images are sent per document.
-- `LLM_MAX_OUTPUT_TOKENS=3000` caps the response size.
-- `LLM_TIMEOUT_SECONDS=45` stops requests that hang.
+- `MAX_VISION_PAGES=5` caps how many page images are sent per document.
+- `OPENAI_TIMEOUT_SECONDS=60` stops requests that hang.
 - `EXTRACTION_MODE` defaults to `mock`, so real calls happen only when you explicitly switch them on.
 
 Use real mode only during interviews, screen-shares, and testing. Do not leave the worker running in real mode unattended against a large document set.

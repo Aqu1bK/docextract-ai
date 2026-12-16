@@ -1,6 +1,6 @@
-# DocExtract AI — Render Blueprint (Phase 11, ADR-007)
+# DocExtract AI — Render Blueprint (Phase 11)
 #
-# ONE Render web service runs BOTH the API and the worker (see ADR-007):
+# ONE Render web service runs BOTH the API and the worker:
 # Render's free tier covers `type: web` only — `type: worker` has no free
 # plan, and 750 free instance-hours/month cannot keep two always-on services
 # alive anyway (2 x 24 x 31 = 1488 h > 750 h). So the free-tier-correct
