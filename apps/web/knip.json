@@ -3,7 +3,7 @@
   // Next.js App Router entries, vitest tests, and the eslint/prettier/tsc
   // tooling are auto-detected by knip's plugins — no overrides needed.
   //
-  // Documented keeps (see docs/dead-code-register.md):
+  // Documented keeps:
   // - lib/fonts.ts is consumed via CSS custom properties (--font-inter /
   //   --font-jetbrains-mono) that globals.css binds in @theme inline — an
   //   import-invisible contract knip cannot see.
