@@ -147,7 +147,8 @@ docextract-ai/
 │   │   │   ├── test_vision_provider.py
 │   │   │   ├── test_worker.py
 │   │   │   ├── test_worker_concurrency.py
-│   │   │   └── test_workspace_surfaces.py
+│   │   │   ├── test_workspace_surfaces.py
+│   │   │   └── vulture_whitelist.py   # vulture whitelist: pytest fixtures injected by name
 │   │   ├── alembic.ini
 │   │   └── pyproject.toml
 │   └── web/
@@ -169,9 +170,13 @@ docextract-ai/
 │       │   ├── (auth)/
 │       │   │   ├── auth/callback/route.ts
 │       │   │   └── login/page.tsx            # (Phase 11) includes PrivacyWarning
+│       │   ├── (marketing)/
+│       │   │   ├── setup/
+│       │   │   │   └── page.tsx              # Local Docker setup guide (mirrors docs/LOCAL_SETUP.md)
+│       │   │   ├── layout.tsx                # shell-free marketing wrapper (no auth guard)
+│       │   │   └── page.tsx                  # landing page — owns "/" (signed-in users sort to /dashboard)
 │       │   ├── globals.css                   # (Phase 11.5) motion tokens + theme
-│       │   ├── layout.tsx
-│       │   └── page.tsx
+│       │   └── layout.tsx
 │       ├── components/
 │       │   ├── audit/
 │       │   │   ├── __tests__/
@@ -216,6 +221,14 @@ docextract-ai/
 │       │   │   ├── privacy-warning.tsx
 │       │   │   ├── sidebar.tsx               # filters items via can(userRoles, requiredCapability)
 │       │   │   └── topbar.tsx
+│       │   ├── marketing/
+│       │   │   ├── __tests__/
+│       │   │   │   └── fade-reveal.test.tsx
+│       │   │   ├── demo-credentials.tsx      # public demo role cards with per-field copy
+│       │   │   ├── fade-reveal.tsx           # IntersectionObserver reveal, zero-dependency
+│       │   │   ├── feature-grid.tsx
+│       │   │   ├── hero.tsx
+│       │   │   └── setup-steps.tsx
 │       │   ├── pdf/
 │       │   │   ├── pdf-toolbar.tsx
 │       │   │   └── pdf-viewer.tsx
@@ -229,14 +242,16 @@ docextract-ai/
 │       │   │   ├── field-row.tsx             # button states derived from (field_status, document_status)
 │       │   │   └── review-queue-view.tsx
 │       │   ├── ui/
+│       │   │   ├── __tests__/
+│       │   │   │   └── code-block.test.tsx
 │       │   │   ├── badge.tsx
 │       │   │   ├── button.tsx
 │       │   │   ├── card.tsx
+│       │   │   ├── code-block.tsx            # copyable code block (marketing/setup)
+│       │   │   ├── copy-button.tsx           # clipboard copy with honest feedback
 │       │   │   ├── dropdown-menu.tsx
 │       │   │   ├── input.tsx
 │       │   │   ├── label.tsx
-│       │   │   ├── progress.tsx
-│       │   │   ├── separator.tsx
 │       │   │   └── table.tsx
 │       │   ├── upload/
 │       │   │   ├── __tests__/
@@ -272,6 +287,7 @@ docextract-ai/
 │       ├── .prettierrc
 │       ├── components.json                   # shadcn/ui configuration
 │       ├── eslint.config.mjs
+│       ├── knip.json                         # knip config — documented keeps inline
 │       ├── next-env.d.ts
 │       ├── next.config.ts
 │       ├── package-lock.json
@@ -279,7 +295,6 @@ docextract-ai/
 │       ├── postcss.config.mjs
 │       ├── proxy.ts                          # (Phase 11) middleware.ts renamed per Next.js convention
 │       ├── tsconfig.json
-│       ├── vitest                            # (empty tracked file)
 │       ├── vitest.config.ts
 │       └── vitest.setup.ts                   # Testing Library DOM matchers + cleanup
 ├── docker/
@@ -301,9 +316,11 @@ docextract-ai/
 │   ├── architecture.md
 │   ├── demo-mode-explanation.md
 │   ├── local-docker-mode-explanation.md
+│   ├── LOCAL_SETUP.md                # Local Docker setup guide (mirrors /setup page)
 │   ├── phase-plan.md                 # UPDATED (Phase 11.5)
 │   └── product-contract.md
 ├── scripts/
+│   ├── create_auth_users.py          # idempotent Supabase demo-auth user creator (stdlib only)
 │   ├── init_project.ps1
 │   ├── init_project.sh
 │   ├── reset_demo.py                 # (Phase 11)
