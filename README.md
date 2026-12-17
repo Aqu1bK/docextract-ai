@@ -266,7 +266,7 @@ cd docextract-ai
 cp .env.example .env
 
 # 3. Edit .env:
-#    - Set EXTRACTION_MODE=openai_vision
+#    - Set EXTRACTION_MODE=vision
 #    - Add your OPENAI_API_KEY
 #    - Configure Supabase credentials
 
@@ -278,7 +278,7 @@ docker compose -f docker/docker-compose.yml up --build
 
 Your API key never leaves your machine. See [docs/local-docker-mode-explanation.md](docs/local-docker-mode-explanation.md) for details.
 
-Key environment variables (full list in [.env.example](.env.example)): `EXTRACTION_MODE` (`mock` or `openai_vision`), `CONFIDENCE_THRESHOLD`, `MAX_UPLOAD_MB`, `MAX_PAGES`, `RETENTION_DAYS`, `MAX_VISION_PAGES`.
+Key environment variables (full list in [.env.example](.env.example)): `EXTRACTION_MODE` (`mock`, `vision`, or `light_parser`), `CONFIDENCE_THRESHOLD`, `MAX_UPLOAD_MB`, `MAX_PAGES`, `RETENTION_DAYS`, `MAX_VISION_PAGES`.
 
 ## Project Structure
 
@@ -397,3 +397,48 @@ Built on established open-source projects — FastAPI, Next.js, pypdf, Poppler, 
 ## Contact
 
 For questions or feedback, open an issue on [GitHub](https://github.com/Aqu1bK/docextract-ai/issues).
+
+## 🚀 Local Development Setup
+
+Want to run DocExtract AI locally with real Vision LLM extraction?
+
+**Quick links:**
+- 📖 [Complete Setup Guide](docs/LOCAL_SETUP.md) — Step-by-step instructions, troubleshooting, and workflow
+- 🌐 [Live Demo](https://docextract-ai-one.vercel.app) — Try instantly (mock mode)
+- 🐳 [Docker Mode Docs](docs/local-docker-mode-explanation.md) — Architecture details
+
+**Prerequisites:**
+- Docker Desktop 24.0+ with Compose v2
+- Git 2.40+
+- Python 3.12+
+- Supabase account (free tier)
+- *(Optional)* OpenAI or Groq API key for Vision mode
+
+**Quick start:**
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/Aqu1bK/docextract-ai.git
+cd docextract-ai
+
+# 2. Create a Supabase project and copy credentials
+cp .env.example docker/.env
+# Edit docker/.env with SUPABASE_URL, SUPABASE_ANON_KEY,
+# SUPABASE_SERVICE_ROLE_KEY, and SUPABASE_JWT_SECRET
+
+# 3. Create demo auth users in Supabase
+export SUPABASE_URL="https://your-project.supabase.co"
+export SUPABASE_SERVICE_ROLE_KEY="your-service-role-key"
+python scripts/create_auth_users.py
+
+# 4. Start the stack
+docker compose -f docker/docker-compose.yml up --build -d
+
+# 5. Seed demo data
+docker compose -f docker/docker-compose.yml exec api python -m app.db.seed --demo
+
+# 6. Open http://localhost:3000 and sign in with:
+#    admin@demo.docextract.ai / DemoAdmin123!
+```
+
+**Need help?** See the [complete setup guide](docs/LOCAL_SETUP.md) for detailed instructions, troubleshooting, and development workflow.

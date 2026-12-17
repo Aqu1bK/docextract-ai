@@ -142,6 +142,8 @@ services:
       VISION_DPI: ${VISION_DPI:-200}
       WORKER_POLL_SECONDS: "3"
       WORKER_ENABLED: "true"
+      SUPABASE_URL: ${SUPABASE_URL:-http://localhost:9999}
+      SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-super-secret-jwt-token-with-at-least-32-characters-long}
 
   web:
     build:

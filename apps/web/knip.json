@@ -1,7 +1,18 @@
 {
-  "$schema": "https://unpkg.com/knip@5/schema.json"
+  "$schema": "https://unpkg.com/knip@5/schema.json",
   // Next.js App Router entries, vitest tests, and the eslint/prettier/tsc
   // tooling are auto-detected by knip's plugins — no overrides needed.
-  // Known keeps (docs/dead-code-register.md): lib/fonts.ts (CSS custom-
-  // property contract) and the supabase-server dual-name export.
+  //
+  // Documented keeps (see docs/dead-code-register.md):
+  // - lib/fonts.ts is consumed via CSS custom properties (--font-inter /
+  //   --font-jetbrains-mono) that globals.css binds in @theme inline — an
+  //   import-invisible contract knip cannot see.
+  // - lib/supabase-server.ts intentionally exports the same client under
+  //   two names (getSupabaseServerClient for the callback route,
+  //   createSupabaseServerClient for lib/auth.ts).
+  // - @eslint/eslintrc was re-added to package.json by explicit decision
+  //   (2026-12-17) after the Phase 12.7 dead-code program had removed it;
+  //   kept as a pinned tooling dependency, so knip's unused-devDep report
+  //   is suppressed here.
+  "ignoreDependencies": ["@eslint/eslintrc"]
 }
