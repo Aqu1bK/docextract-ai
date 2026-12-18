@@ -1,3 +1,5 @@
+// docextract-ai/apps/web/vitest.config.ts
+
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
