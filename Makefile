@@ -119,3 +119,18 @@ docker-logs: ## Tail all Docker service logs
 .PHONY: docker-vision
 docker-vision: ## Start Docker stack in vision mode (requires OPENAI_API_KEY)
 	EXTRACTION_MODE=vision docker compose -f $(COMPOSE_FILE) up --build
+
+.PHONY: e2e
+e2e: ## Run Playwright E2E against the local Docker stack (mock mode, pristine reset first)
+	docker compose -f $(COMPOSE_FILE) up -d --build
+	EXTRACTION_MODE=mock docker compose -f $(COMPOSE_FILE) up -d api worker
+	until curl -sf http://localhost:8000/api/v1/healthz/ready > /dev/null; do sleep 2; done
+	set -a && . docker/.env && set +a && \
+	  python scripts/create_auth_users.py || py scripts/create_auth_users.py
+	docker run --rm --network docker_default -v "$(CURDIR):/repo" -w //repo \
+	  -e DATABASE_URL=postgresql://docextract:localdev@db:5432/docextract \
+	  -e STORAGE_PROVIDER=minio -e MINIO_ENDPOINT=s3:8333 \
+	  -e MINIO_ACCESS_KEY=minioadmin -e MINIO_SECRET_KEY=minioadmin123 \
+	  -e MINIO_BUCKET=documents -e EXTRACTION_MODE=mock \
+	  docker-api python scripts/reset_demo.py
+	cd apps/web && npx playwright install chromium && npx playwright test --config tests/e2e/playwright.config.ts

@@ -51,3 +51,9 @@ minio-data/
 # Misc
 *.log
 *.tmp
+
+# Playwright (generated per run; never commit sessions or fixtures)
+apps/web/tests/e2e/.auth/
+apps/web/tests/e2e/fixtures/
+apps/web/tests/e2e/test-results/
+apps/web/tests/e2e/playwright-report/

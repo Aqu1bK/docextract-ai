@@ -1,0 +1,16 @@
+// docextract-ai/apps/web/tests/e2e/tsconfig.json
+//
+// The E2E specs live in Playwright's TypeScript world, not Next's: the
+// app tsconfig excludes this directory (Next's build type-check never
+// walks browser tests), while this config gives the specs the same
+// strictness with the DOM lib they run against.
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"]
+  },
+  "include": ["**/*.ts"],
+  "exclude": ["node_modules", "test-results", "playwright-report", ".auth", "fixtures"]
+}
