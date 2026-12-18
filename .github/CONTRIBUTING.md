@@ -92,3 +92,7 @@ make test-e2e       # Playwright end-to-end tests
 ```
 
 Extraction pipeline modules must keep at least 70% coverage (NFR-014). New features land with tests — unit tests for pipeline logic (providers, parsing, queue claiming), component tests for UI forms, and Playwright flows for the review workflow.
+
+### Coverage ratchet
+
+Coverage is enforced as a **ratchet, not a target**: CI fails if coverage drops below the committed floor (backend `--cov-fail-under`, frontend `coverage.thresholds` in `apps/web/vitest.config.ts`), but the gates never demand an aspirational number. Floors are set to the measured reality at gate introduction, rounded down to the nearest 5, and only ever move **up** by a deliberate commit that says why — a drop below the floor is always a bug or an untested addition. To raise a floor: improve coverage first, then update the gate in the same commit.

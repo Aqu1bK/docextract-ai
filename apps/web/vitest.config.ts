@@ -20,6 +20,21 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./vitest.setup.ts'],
     include: ['**/*.{test,spec}.{ts,tsx}'],
+    // Coverage gate (Phase 12.1 ratchet): the thresholds are the measured
+    // floor at gate introduction, rounded DOWN to the nearest 5 — they
+    // lock in today's reality and only move up by a deliberate commit
+    // (see CONTRIBUTING.md, "Coverage ratchet"). The v8 provider matches
+    // the installed @vitest/coverage-v8.
+    coverage: {
+      provider: 'v8',
+      reporter: ['text', 'html'],
+      thresholds: {
+        statements: 35,
+        branches: 60,
+        functions: 40,
+        lines: 35,
+      },
+    },
     // The 9C export row imports lib/env (the download link's base URL),
     // which fails fast on missing NEXT_PUBLIC_* values: load the test
     // env the same way a Next build loads .env.local.

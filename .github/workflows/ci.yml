@@ -140,6 +140,64 @@ jobs:
       - name: Run migrations
         working-directory: apps/api
         run: alembic upgrade head
+      # Coverage ratchet (Phase 12.1): the floor is the measured reality
+      # at gate introduction rounded down to the nearest 5 (see
+      # CONTRIBUTING.md, "Coverage ratchet"). --cov-report is present
+      # alongside --cov-fail-under so the gate always evaluates a real
+      # report (the pytest-cov no-report gotcha), and coverage.xml is
+      # uploaded below for inspection on any outcome.
       - name: Run pytest
         working-directory: apps/api
-        run: pytest -v
+        run: pytest -v --cov=app --cov-report=xml --cov-fail-under=90
+      - name: Upload backend coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: apps/api/coverage.xml
+
+  # Web quality gate (Phase 12.1): the frontend's typecheck, lint,
+  # component suite with its coverage ratchet, and a production build —
+  # the same commands `make lint` / `make typecheck` / `npm run
+  # test:coverage` run locally, so "green locally" and "green in CI"
+  # stay the same statement. Placeholder NEXT_PUBLIC_* vars at the job
+  # level: Next.js inlines them at build time and the build fails fast
+  # without them (the same pattern deploy.yml documents).
+  web-quality:
+    name: Web Quality (tsc, eslint, vitest, build)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+      NEXT_PUBLIC_SUPABASE_URL: https://ci-placeholder.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key
+      NEXT_PUBLIC_DEMO_MODE: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install dependencies
+        working-directory: apps/web
+        run: npm ci
+      - name: Typecheck
+        working-directory: apps/web
+        run: npx tsc --noEmit
+      - name: Lint
+        working-directory: apps/web
+        run: npx eslint .
+      - name: Component tests with coverage ratchet
+        working-directory: apps/web
+        run: npm run test:coverage
+      - name: Production build
+        working-directory: apps/web
+        run: npm run build
+      - name: Upload frontend coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: apps/web/coverage/
