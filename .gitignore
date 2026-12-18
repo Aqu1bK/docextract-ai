@@ -57,3 +57,7 @@ apps/web/tests/e2e/.auth/
 apps/web/tests/e2e/fixtures/
 apps/web/tests/e2e/test-results/
 apps/web/tests/e2e/playwright-report/
+
+# Coverage artifacts (generated per CI/local run)
+coverage.xml
+apps/web/coverage/

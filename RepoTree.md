@@ -7,7 +7,7 @@ _Synced with the repository's tracked files (`git ls-files`). Build artifacts
 docextract-ai/
 ├── .github/
 │   ├── workflows/
-│   │   ├── ci.yml                    # 4-job parallel gate: secrets scan, ruff, mypy, pytest (postgres:16 service)
+│   │   ├── ci.yml                    # 6-job gate: secrets scan, ruff, mypy, pytest (cov ≥90%), web-quality, Playwright e2e
 │   │   ├── deploy.yml                # (Phase 11) build verification + Render keep-alive cron (every 5 min)
 │   │   └── .gitkeep
 │   ├── COMMIT_CONVENTION.md
@@ -190,7 +190,8 @@ docextract-ai/
 │       │   │   └── login-form.tsx
 │       │   ├── dashboard/
 │       │   │   ├── __tests__/
-│       │   │   │   └── dashboard-view.test.tsx
+│       │   │   │   ├── dashboard-view.test.tsx
+│       │   │   │   └── empty-state.test.tsx
 │       │   │   ├── dashboard-view.tsx        # (Phase 11.5) role-driven composition
 │       │   │   ├── default-table.tsx         # (Phase 11.5) generic table for dashboard lists
 │       │   │   ├── empty-state.tsx           # (Phase 11.5) reusable empty state
@@ -198,6 +199,7 @@ docextract-ai/
 │       │   │   └── kpi.tsx                   # (Phase 11.5) HeroKPI and SecondaryKPI
 │       │   ├── documents/
 │       │   │   ├── __tests__/
+│       │   │   │   ├── document-detail-view.test.tsx
 │       │   │   │   └── documents-table.test.tsx
 │       │   │   ├── document-detail-view.tsx
 │       │   │   ├── document-row.tsx
@@ -210,6 +212,8 @@ docextract-ai/
 │       │   │   ├── export-row.tsx
 │       │   │   └── exports-register-view.tsx
 │       │   ├── jobs/
+│       │   │   ├── __tests__/
+│       │   │   │   └── job-status-tab.test.tsx
 │       │   │   └── job-status-tab.tsx
 │       │   ├── layout/
 │       │   │   ├── tests/
@@ -235,6 +239,7 @@ docextract-ai/
 │       │   ├── providers.tsx
 │       │   ├── review/
 │       │   │   ├── __tests__/
+│       │   │   │   ├── correct-field-form.test.tsx
 │       │   │   │   └── field-row.test.tsx
 │       │   │   ├── correct-field-form.tsx
 │       │   │   ├── document-actions.tsx
@@ -291,11 +296,20 @@ docextract-ai/
 │       ├── next-env.d.ts
 │       ├── next.config.ts
 │       ├── package-lock.json
-│       ├── package.json
+│       ├── package.json                      # devDeps incl. @playwright/test + @vitest/coverage-v8
 │       ├── postcss.config.mjs
 │       ├── proxy.ts                          # (Phase 11) middleware.ts renamed per Next.js convention
 │       ├── tsconfig.json
-│       ├── vitest.config.ts
+│       ├── tests/
+│       │   └── e2e/                          # Playwright E2E (Phase 12.2) — app tsconfig excludes this dir
+│       │       ├── playwright.config.ts      # storageState auth-setup projects, workers=1, retain-on-failure
+│       │       ├── global-setup.ts           # writes fixtures/invoice.pdf (no binary committed)
+│       │       ├── auth.admin.setup.ts       # UI login → .auth/admin.json
+│       │       ├── auth.viewer.setup.ts      # UI login → .auth/viewer.json
+│       │       ├── recruiter-flow.admin.spec.ts  # 8-test recruiter journey
+│       │       ├── scope.viewer.spec.ts      # 3-test viewer scope walls
+│       │       └── tsconfig.json             # specs' own strict tsconfig
+│       ├── vitest.config.ts                  # coverage thresholds = ratchet floor (35/60/40/35)
 │       └── vitest.setup.ts                   # Testing Library DOM matchers + cleanup
 ├── docker/
 │   ├── Dockerfile.api
@@ -317,6 +331,13 @@ docextract-ai/
 │   ├── demo-mode-explanation.md
 │   ├── local-docker-mode-explanation.md
 │   ├── LOCAL_SETUP.md                # Local Docker setup guide (mirrors /setup page)
+│   ├── api.md                        # API reference: endpoints, gates, error codes, contracts
+│   ├── security.md                   # security model, secrets hygiene, residual risks
+│   ├── deployment.md                 # topology, env matrix, migrations, rollback
+│   ├── runbook.md                    # SRE playbooks: Signal → Diagnose → Fix → Verify
+│   ├── interview-screen-share-script.md  # 2-minute demo beat sheet + CTO outline
+│   ├── learning/
+│   │   └── phase-12-testing-docs-interview.md  # Phase-12 learning note (trace packs, STAR Q&A)
 │   ├── phase-plan.md                 # UPDATED (Phase 11.5)
 │   └── product-contract.md
 ├── scripts/
