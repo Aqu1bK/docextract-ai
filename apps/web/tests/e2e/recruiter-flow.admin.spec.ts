@@ -105,7 +105,7 @@ test('detail page shows confidence badges, the PDF pane, and the audit tab', asy
 // The pipeline: upload → fields land live → correct → audit row.
 // ---------------------------------------------------------------------------
 
-test('uploaded PDF lands in the register', async ({ page }) => {
+test('uploaded PDF lands and fields appear without a manual reload', async ({ page }) => {
   await page.goto('/upload');
   await page.locator('input[type="file"]').setInputFiles(FIXTURE_PATH);
   await page.getByRole('button', { name: 'Upload document' }).click();
@@ -119,15 +119,11 @@ test('uploaded PDF lands in the register', async ({ page }) => {
   await expect(uploadedRow).toBeVisible();
   await uploadedRow.click();
   await expect(page).toHaveURL(new RegExp(`/documents/[0-9a-f-]{36}`));
-});
-
-test('extracted fields appear without a manual reload', async ({ page }) => {
-  await page.goto('/documents');
-  await page.getByText('invoice.pdf', { exact: true }).first().click();
 
   // Mock mode extracts near-instantly; the poll (3s interval) sees the
   // status cross into needs_review and the 11.7 sweep refreshes the
-  // fields in place. Generous timeout absorbs the poll cadence.
+  // fields in place — no manual reload. Generous timeout absorbs the
+  // poll cadence.
   await expect(page.getByRole('button', { name: 'Correct' }).first()).toBeVisible({
     timeout: 120_000,
   });

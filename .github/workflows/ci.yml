@@ -282,7 +282,7 @@ jobs:
 
       - name: Run Playwright E2E
         working-directory: apps/web
-        run: npx playwright test --config tests/e2e/playwright.config.ts
+        run: npm run test:e2e
 
       - name: Upload Playwright report and traces
         if: always()

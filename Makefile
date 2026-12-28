@@ -133,4 +133,4 @@ e2e: ## Run Playwright E2E against the local Docker stack (mock mode, pristine r
 	  -e MINIO_ACCESS_KEY=minioadmin -e MINIO_SECRET_KEY=minioadmin123 \
 	  -e MINIO_BUCKET=documents -e EXTRACTION_MODE=mock \
 	  docker-api python scripts/reset_demo.py
-	cd apps/web && npx playwright install chromium && npx playwright test --config tests/e2e/playwright.config.ts
+	cd apps/web && npx playwright install chromium && npm run test:e2e
