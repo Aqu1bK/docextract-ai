@@ -252,19 +252,18 @@ jobs:
       - name: Ensure demo auth users
         run: python3 scripts/create_auth_users.py
 
-      # Pristine deterministic world: truncate + reseed (2 approved
-        # sample documents with finished extractions) + storage purge.
-        # Runs inside the API image (deps included) with the repo
-        # mounted for scripts/ — the image itself does not contain it.
+      # Pristine deterministic world: truncate + reseed (2 approved sample
+      # documents with finished extractions) + storage purge. Runs via
+      # `compose run api` so the one-off container inherits the api
+      # service's environment block (DATABASE_URL, Supabase secrets,
+      # storage creds) — a bare `docker run` one-off inherits nothing.
+      # The repo is mounted for scripts/, which the api image does not
+      # contain; --no-deps leaves the already-running stack untouched.
       - name: Reset demo data
-        run: |
-          docker run --rm --network docker_default \
-            -v "$GITHUB_WORKSPACE:/repo" -w /repo \
-            -e DATABASE_URL=postgresql://docextract:localdev@db:5432/docextract \
-            -e STORAGE_PROVIDER=minio -e MINIO_ENDPOINT=s3:8333 \
-            -e MINIO_ACCESS_KEY=minioadmin -e MINIO_SECRET_KEY=minioadmin123 \
-            -e MINIO_BUCKET=documents -e EXTRACTION_MODE=mock \
-            docker-api python scripts/reset_demo.py
+        run: >
+          docker compose -f docker/docker-compose.yml run --rm --no-deps
+          -v "$GITHUB_WORKSPACE:/repo" -w /repo
+          api python scripts/reset_demo.py
 
       - uses: actions/setup-node@v4
         with:
