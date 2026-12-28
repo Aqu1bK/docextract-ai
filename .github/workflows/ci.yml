@@ -236,6 +236,22 @@ jobs:
           docker compose -f docker/docker-compose.yml logs api
           exit 1
 
+      # Worker liveness gate (obs #12): an api that answers while the
+      # worker is dead produces exactly the confusing E2E failures we
+      # shipped once (jobs never process, fields never appear). 60s
+      # budget for the boot sequence; on timeout dump state + logs so
+      # the boot failure is visible in the step log.
+      - name: Wait for worker liveness
+        run: |
+          for i in $(seq 1 30); do
+            docker compose -f docker/docker-compose.yml logs worker | grep -q worker_booting && exit 0
+            sleep 2
+          done
+          echo "worker did not report worker_booting within 60s"
+          docker compose -f docker/docker-compose.yml ps -a
+          docker compose -f docker/docker-compose.yml logs worker
+          exit 1
+
       - name: Wait for the web server
         run: |
           for i in $(seq 1 60); do
@@ -282,6 +298,15 @@ jobs:
       - name: Run Playwright E2E
         working-directory: apps/web
         run: npm run test:e2e
+
+      # Failure dump (obs #12): state + logs for any failed E2E run, so
+      # a dead worker / stuck compose is diagnosable from the job log
+      # without repo-admin access to the runner's docker daemon.
+      - name: Dump compose state and logs on failure
+        if: failure()
+        run: |
+          docker compose -f docker/docker-compose.yml ps -a
+          docker compose -f docker/docker-compose.yml logs --tail 100
 
       - name: Upload Playwright report and traces
         if: always()
