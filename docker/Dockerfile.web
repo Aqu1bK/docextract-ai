@@ -32,6 +32,10 @@ ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
 
 # Copy the web app source code from the monorepo root
 COPY apps/web/ .
+# public/ is tracked only via .gitkeep (git cannot store empty dirs) —
+# guarantee it exists so the runner stage's COPY of the standalone output
+# never fails on a clean checkout.
+RUN mkdir -p /app/public
 RUN npm run build
 
 # Stage 3: Production runtime
