@@ -24,9 +24,24 @@ from functools import cache
 
 # The roles an invoice cannot be missing, each with the aliases the
 # providers and live vision output have used for it.
+#
+# Audit note (2026-12-30, against the live vision export a63894ff — the
+# provider's actual emitted vocabulary: bill_number, grand_total, date,
+# item_total, subtotal, paid_amount, customer_name, customer_contact,
+# staff_name, time, payment_method, bill_status, created_by,
+# customer_type, cgst, sgst, full_charge, full_charge_tax,
+# amount_in_words): the vision model names the invoice date with the
+# BARE key ``date`` — now in the date role. ``subtotal``/``item_total``/
+# ``paid_amount``/``full_charge*`` stay OPTIONAL deliberately: partial
+# and payment totals are absent from many legitimate invoices (unpaid,
+# tax-exempt, no line-item breakdown), and requiring them would block
+# approval on good documents — the opposite failure. Tax and party keys
+# (``cgst``/``sgst``/``customer_*``) are likewise not universal. The
+# vocabulary emits NO vendor-role alias at all; see the approval-gate
+# follow-up on required roles with no matching field.
 _INVOICE_IDENTIFIER = frozenset({"invoice_number", "bill_number", "bill_no", "bill_id"})
 _INVOICE_TOTAL = frozenset({"invoice_total", "total_amount", "grand_total"})
-_INVOICE_DATE = frozenset({"due_date", "invoice_date", "bill_date"})
+_INVOICE_DATE = frozenset({"date", "due_date", "invoice_date", "bill_date"})
 _INVOICE_VENDOR = frozenset({"vendor_name", "vendor", "seller_name", "supplier_name"})
 
 #: Document type → required key aliases. ``invoice`` is this product's

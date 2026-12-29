@@ -299,3 +299,136 @@ class TestVisionApprovalGate:
             .all()
         )
         assert [f.field_key for f in pending] == ["company_email"]
+
+
+# ---------------------------------------------------------------------------
+# The schema audited against the VISION PROVIDER'S OWN vocabulary.
+#
+# The contract tests above use mock/light-shaped names (due_date,
+# invoice_total). The live vision export that proved the date-key gap
+# (document a63894ff-faf0-43d8-9533-6fd64012d968, field_key "date" with
+# is_required false while bill_number/grand_total stamped true) emitted
+# an entirely different vocabulary. New vision aliases enter the schema
+# from THIS list — the provider's actual output — never from imagination.
+# ---------------------------------------------------------------------------
+
+#: (field_key, value) pairs exactly as the live vision export emitted them.
+LIVE_VISION_EXPORT_KEYS: tuple[tuple[str, object], ...] = (
+    ("bill_number", "INV-1042"),
+    ("grand_total", 870.0),
+    ("date", "2026-12-29"),
+    ("item_total", 790.0),
+    ("subtotal", 790.0),
+    ("paid_amount", 870.0),
+    ("customer_name", "Walk-in"),
+    ("customer_contact", "9876543210"),
+    ("staff_name", "Ravi"),
+    ("time", "18:42"),
+    ("payment_method", "UPI"),
+    ("bill_status", "PAID"),
+    ("created_by", "Ravi"),
+    ("customer_type", "regular"),
+    ("cgst", 39.5),
+    ("sgst", 39.5),
+    ("full_charge", 790.0),
+    ("full_charge_tax", 40.5),
+    ("amount_in_words", "Eight Hundred Seventy Rupees Only"),
+)
+
+
+class TestLiveVisionExportVocabulary:
+    """Required stamping against the vision provider's real key names."""
+
+    def test_live_vision_keys_stamp_required_and_block_approval(
+        self, client_with_db, create_test_token, seed_document_with_fields, db_session
+    ) -> None:
+        """bill_number/grand_total/date stamp required; the rest stay optional.
+
+        The approval-gate half replays the live export's shape: every
+        field pending at 0.95, so only the required-field blocker can
+        hold the document back — and it must hold until bill_number,
+        grand_total, AND the bare ``date`` key are resolved.
+        """
+        headers = {"Authorization": f"Bearer {create_test_token(VISION_EMAIL)}"}
+        document = seed_document_with_fields(email=VISION_EMAIL)
+        job = db_session.execute(
+            select(ExtractionJob).where(ExtractionJob.document_id == document.id)
+        ).scalar_one()
+        result = ExtractionResult(
+            document_id=str(document.id),
+            fields=[_vision_field(key, value) for key, value in LIVE_VISION_EXPORT_KEYS],
+            tables=[],
+            document_type_prediction=DocumentTypePrediction(type="invoice", confidence=0.95),
+            processing_time_seconds=0.1,
+            metadata={"mode": "vision_llm", "source": "live export a63894ff"},
+        )
+        persist_extraction_results(db_session, job, document, result, get_settings())
+        db_session.flush()
+        db_session.expire_all()
+
+        rows = {
+            row.field_key: row
+            for row in db_session.execute(
+                select(ExtractedField).where(ExtractedField.job_id == job.id)
+            ).scalars()
+        }
+        # The roles the invoice contract cannot lose — stamped from the
+        # vision provider's own names.
+        assert rows["bill_number"].is_required is True
+        assert rows["grand_total"].is_required is True
+        assert rows["date"].is_required is True
+        # The audited-optional majority: partial totals, party/tax/detail
+        # keys that legitimate invoices may simply not carry.
+        for key in (
+            "item_total",
+            "subtotal",
+            "paid_amount",
+            "customer_name",
+            "customer_contact",
+            "staff_name",
+            "time",
+            "payment_method",
+            "bill_status",
+            "created_by",
+            "customer_type",
+            "cgst",
+            "sgst",
+            "full_charge",
+            "full_charge_tax",
+            "amount_in_words",
+        ):
+            assert rows[key].is_required is False, key
+
+        blocked = client_with_db.post(
+            f"/api/v1/review/documents/{document.id}/approve", headers=headers
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["error"]["code"] == "APPROVAL_BLOCKED"
+        assert "required_fields_unresolved" in blocked.json()["error"]["details"]["blockers"]
+
+        required_rows = (
+            db_session.execute(
+                select(ExtractedField.field_key).where(
+                    ExtractedField.document_id == document.id,
+                    ExtractedField.is_required.is_(True),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert set(required_rows) == {"bill_number", "grand_total", "date"}
+
+        for key in ("bill_number", "grand_total", "date"):
+            field_id = db_session.execute(
+                select(ExtractedField.id).where(
+                    ExtractedField.document_id == document.id,
+                    ExtractedField.field_key == key,
+                )
+            ).scalar_one()
+            resp = client_with_db.post(f"/api/v1/review/fields/{field_id}/accept", headers=headers)
+            assert resp.status_code == 200
+
+        approved = client_with_db.post(
+            f"/api/v1/review/documents/{document.id}/approve", headers=headers
+        )
+        assert approved.status_code == 200
