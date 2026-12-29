@@ -61,3 +61,8 @@ apps/web/tests/e2e/playwright-report/
 # Coverage artifacts (generated per CI/local run)
 coverage.xml
 apps/web/coverage/
+
+# Personal interview/demo material + learning notes live in the local Obsidian vault only
+/obsidian-vault/
+docs/interview-screen-share-script.md
+docs/learning/

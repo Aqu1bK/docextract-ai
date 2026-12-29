@@ -360,7 +360,6 @@ CI runs the backend suite against a real `postgres:16` service container and the
 | [Deployment](docs/deployment.md) | Topology, env matrix, migrations, rollback, post-deploy checks |
 | [Runbook](docs/runbook.md) | SRE playbooks: Signal → Diagnose → Fix → Verify |
 | [Local Setup](docs/LOCAL_SETUP.md) | Step-by-step Local Docker Mode guide |
-| [Interview Script](docs/interview-screen-share-script.md) | 2-minute demo beat sheet + CTO deep-dive outline |
 | [Demo Mode](docs/demo-mode-explanation.md) | How and why Mock Mode works |
 | [Local Docker Mode](docs/local-docker-mode-explanation.md) | The real Vision LLM setup |
 
