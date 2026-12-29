@@ -287,7 +287,8 @@ docextract-ai/
 │       │   ├── supabase-server.ts
 │       │   ├── utils.ts
 │       │   └── workspace.ts                  # (Phase 11.5) workspace configs per role (headline, metrics, actions)
-│       ├── public/                           # static assets (empty in repo)
+│       ├── public/                           # static assets — .gitkeep keeps the dir in git
+│       │   └── .gitkeep
 │       ├── .prettierignore
 │       ├── .prettierrc
 │       ├── components.json                   # shadcn/ui configuration
@@ -297,12 +298,15 @@ docextract-ai/
 │       ├── next.config.ts
 │       ├── package-lock.json
 │       ├── package.json                      # devDeps incl. @playwright/test + @vitest/coverage-v8
+│       ├── playwright.config.ts              # Playwright E2E config (tests/e2e; app tsconfig excludes it)
 │       ├── postcss.config.mjs
 │       ├── proxy.ts                          # (Phase 11) middleware.ts renamed per Next.js convention
+│       ├── test-results/
+│       │   └── .last-run.json                # Playwright run state (tracked in f48a228 — see obs #11)
 │       ├── tsconfig.json
 │       ├── tests/
-│       │   └── e2e/                          # Playwright E2E (Phase 12.2) — app tsconfig excludes this dir
-│       │       ├── playwright.config.ts      # storageState auth-setup projects, workers=1, retain-on-failure
+│       ├── tests/
+│       │   └── e2e/                          # Playwright E2E (Phase 12.2) — app tsconfig excludes this dir; config lives at apps/web root
 │       │       ├── global-setup.ts           # writes fixtures/invoice.pdf (no binary committed)
 │       │       ├── auth.admin.setup.ts       # UI login → .auth/admin.json
 │       │       ├── auth.viewer.setup.ts      # UI login → .auth/viewer.json
@@ -335,10 +339,7 @@ docextract-ai/
 │   ├── security.md                   # security model, secrets hygiene, residual risks
 │   ├── deployment.md                 # topology, env matrix, migrations, rollback
 │   ├── runbook.md                    # SRE playbooks: Signal → Diagnose → Fix → Verify
-│   ├── interview-screen-share-script.md  # 2-minute demo beat sheet + CTO outline
-│   ├── learning/
-│   │   └── phase-12-testing-docs-interview.md  # Phase-12 learning note (trace packs, STAR Q&A)
-│   ├── phase-plan.md                 # UPDATED (Phase 11.5)
+│   ├── phase-plan.md                 # Phase 12 in progress — demo video pending
 │   └── product-contract.md
 ├── scripts/
 │   ├── create_auth_users.py          # idempotent Supabase demo-auth user creator (stdlib only)
