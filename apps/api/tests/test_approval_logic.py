@@ -3,17 +3,20 @@
 """Approval logic tests: the gate between review and export.
 
 Approval is the last human decision before data leaves the platform, so
-its blocking conditions get their own file: all-required-resolved,
-no-low-confidence-pending, and the audit row the approval writes. Every
-test drives the real endpoint through ``client_with_db`` after resolving
-the seeded fields exactly as a reviewer would.
+its blocking conditions get their own file: all-required-resolved, every
+required role carried by at least one field, no-low-confidence-pending,
+and the audit row the approval writes. Every test drives the real
+endpoint through ``client_with_db`` after resolving the seeded fields
+exactly as a reviewer would.
 """
+
+import decimal
 
 import pytest
 from sqlalchemy import select
 
 from app.db.models import AuditLog, Document, ExtractedField
-from app.domain.enums import DocumentStatus
+from app.domain.enums import DocumentStatus, FieldReviewStatus
 
 pytestmark = [pytest.mark.usefixtures("storage_override")]
 
@@ -275,3 +278,71 @@ class TestFieldResolution:
         # Phase 11.7 renamed the rejection reason: a field that is already
         # accepted or corrected is refused with field_not_pending_or_corrected.
         assert second.json()["error"]["details"]["reason"] == "field_not_pending_or_corrected"
+
+
+class TestMissingRequiredRole:
+    """The blocker for required roles NO field carries at all.
+
+    The row-level required_fields_unresolved check can only see rows
+    that exist; the live vision export that emitted no vendor key
+    proved a document can lack a required ROLE entirely and (before
+    this blocker) pass approval silently.
+    """
+
+    def test_required_field_missing_blocks_until_role_carried(
+        self,
+        client_with_db,
+        create_test_token,
+        seed_test_user,
+        seed_document_with_fields,
+        db_session,
+    ) -> None:
+        """Deleting the vendor row blocks approval even with the rest resolved."""
+        email = "reviewer@t.dev"
+        headers = _headers(create_test_token(email))
+        document = seed_document_with_fields()
+
+        _resolve_all_fields(client_with_db, create_test_token, db_session, document, email)
+
+        # Remove every spelling of the vendor role: approval must refuse
+        # even though every PRESENT required row is resolved.
+        vendor_row = db_session.execute(
+            select(ExtractedField).where(
+                ExtractedField.document_id == document.id,
+                ExtractedField.field_key == "vendor_name",
+            )
+        ).scalar_one()
+        db_session.delete(vendor_row)
+        db_session.flush()
+
+        blocked = client_with_db.post(
+            f"/api/v1/review/documents/{document.id}/approve", headers=headers
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["error"]["code"] == "APPROVAL_BLOCKED"
+        assert blocked.json()["error"]["details"]["blockers"] == ["required_field_missing"]
+        assert blocked.json()["error"]["details"]["missing_required_roles"] == ["vendor"]
+
+        # Carrying the role again (any alias would do) clears the gate.
+        restored = ExtractedField(
+            organization_id=vendor_row.organization_id,
+            document_id=document.id,
+            job_id=vendor_row.job_id,
+            field_key="seller_name",
+            field_label="Seller Name",
+            value_text="Nordwind GmbH",
+            confidence=decimal.Decimal("0.9800"),
+            source="mock",
+            page_number=1,
+            review_status=FieldReviewStatus.PENDING,
+            is_required=False,
+        )
+        db_session.add(restored)
+        db_session.flush()
+
+        approved = client_with_db.post(
+            f"/api/v1/review/documents/{document.id}/approve", headers=headers
+        )
+        assert approved.status_code == 200
+        db_session.expire_all()
+        assert db_session.get(Document, document.id).status == DocumentStatus.APPROVED

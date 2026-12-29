@@ -111,28 +111,45 @@ export function DocumentDetailView({
 
   const documentStatus = extractionStatus.data?.document_status;
   const previousStatusRef = useRef<string | undefined>(undefined);
+  const fieldsCount = (fields.data ?? []).length;
 
   // Transition-driven invalidation (11.7): when the status the poll
   // reports moves from a pipeline state into a reviewable one, the
   // pipeline has just delivered its facts — sweep the document's reads
   // once, exactly at the flip. A ref (not state) holds the prior value:
   // the comparison is this effect's own bookkeeping and must not render.
+  //
+  // Race guard (undefined→reviewable): a fast extraction can land the
+  // FIRST poll directly in a reviewable state while the fields query is
+  // still empty from its mount fetch — no pipeline→reviewable flip ever
+  // fires, and without this branch the empty list would sit there until
+  // a manual reload. Edge-triggered via previous !== current, so a
+  // legitimately fields-less document cannot loop the invalidation.
   useEffect(() => {
     const previous = previousStatusRef.current;
     previousStatusRef.current = documentStatus;
 
-    if (
+    const enteredReviewable =
       documentStatus !== undefined &&
+      previous !== documentStatus &&
+      (REVIEWABLE_STATUSES as readonly string[]).includes(documentStatus);
+
+    const crossedFromPipeline =
       previous !== undefined &&
-      (PIPELINE_STATUSES as readonly string[]).includes(previous) &&
-      (REVIEWABLE_STATUSES as readonly string[]).includes(documentStatus)
+      (PIPELINE_STATUSES as readonly string[]).includes(previous);
+
+    const fieldsStillEmpty = fieldsCount === 0;
+
+    if (
+      enteredReviewable &&
+      (crossedFromPipeline || (previous === undefined && fieldsStillEmpty))
     ) {
       void queryClient.invalidateQueries({ queryKey: ['document-fields', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['document', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['audit-logs', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['exports', documentId] });
     }
-  }, [documentStatus, documentId, queryClient]);
+  }, [documentStatus, documentId, queryClient, fieldsCount]);
 
   if (document.isError) {
     return (

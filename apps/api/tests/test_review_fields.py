@@ -40,7 +40,7 @@ class TestListFields:
     def test_list_fields_returns_all_fields(
         self, client_with_db, create_test_token, seed_test_user, seed_document_with_fields
     ) -> None:
-        """Three seeded fields come back, all visible to a viewer."""
+        """Five seeded fields come back, all visible to a viewer."""
         document = seed_document_with_fields(email="viewer@t.dev", roles=["viewer"])
         resp = client_with_db.get(
             f"/api/v1/review/documents/{document.id}/fields",
@@ -48,11 +48,13 @@ class TestListFields:
         )
         assert resp.status_code == 200
         body = resp.json()
-        assert len(body) == 3
+        assert len(body) == 5
         assert {f["field_key"] for f in body} == {
             "invoice_total",
             "invoice_number",
             "vendor_note",
+            "vendor_name",
+            "due_date",
         }
 
 

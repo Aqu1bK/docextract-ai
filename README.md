@@ -7,9 +7,20 @@ DocExtract AI is an AI-powered document extraction and human review platform: it
 ![Node](https://img.shields.io/badge/node-20-yellow.svg)
 ![Status](https://img.shields.io/badge/status-Live%20Demo-green.svg)
 ![Phase](https://img.shields.io/badge/phase-11%20Complete-blue.svg)
+[![CI](https://github.com/Aqu1bK/docextract-ai/actions/workflows/ci.yml/badge.svg?branch=development)](https://github.com/Aqu1bK/docextract-ai/actions/workflows/ci.yml)
 
-> **Current status: Phase 11 — Public Online Deployment Complete.**
+> **Current status: Phase 12 — Testing, Docs, Interview Pack.**
 > The application is live on free-tier infrastructure with Mock Mode extraction. Local Docker Mode with real Vision LLM extraction is available for technical demos. See [docs/phase-plan.md](docs/phase-plan.md) for the full roadmap.
+
+## ⚡ 30-second version
+
+**What:** Upload a messy PDF — invoices, RFPs, contracts, bills of lading — get structured fields back with a confidence score on every value. Low-confidence values go to a human reviewer; every decision lands in an append-only audit trail; approved data exports as JSON/CSV.
+
+**Why it is different:** human-in-the-loop by design, not fully automated guessing — the reviewer sees the source PDF beside the extracted values, and the audit trail answers "who decided what, when" months later.
+
+**See it now:** [Live demo](https://docextract-ai-one.vercel.app) → sign in as `admin@demo.docextract.ai` / `DemoAdmin123!` (public demo credentials, mock mode, synthetic data). Prefer your own machine? [Local setup guide](docs/LOCAL_SETUP.md).
+
+**Demo video:** <!-- VIDEO_LINK -->
 
 ## Live Demo
 
@@ -326,19 +337,41 @@ docextract-ai/
 └── README.md
 ```
 
+## Testing & CI
+
+Three layers, run locally and in CI (`.github/workflows/ci.yml` — four parallel gates plus a web-quality gate and the E2E job):
+
+| Layer | What it proves | Command |
+| --- | --- | --- |
+| Unit / component (336 pytest + 117 vitest) | Pipeline logic, queue claiming, RBAC scoping, UI composition — fast, exhaustive | `make test` |
+| Coverage ratchet | Coverage never drops below the committed floor (backend ≥90%, frontend thresholds in `apps/web/vitest.config.ts`). Floors only move **up** by a deliberate commit — the policy is in [CONTRIBUTING.md](.github/CONTRIBUTING.md) | `pytest --cov-fail-under=90` · `npm run test:coverage` |
+| End-to-end (Playwright, 14 tests) | The recruiter flow on the real Docker stack in mock mode: landing → login → upload → fields appear live (no reload) → correct a field → provenance + audit → export; plus viewer-scope walls | `make e2e` |
+
+CI runs the backend suite against a real `postgres:16` service container and the E2E flow against the full Docker Compose stack; failed runs upload traces, videos, and coverage reports as artifacts. No `continue-on-error` anywhere — a gate that can be driven through is not a gate.
+
 ## Documentation
 
-- [Product Contract](docs/product-contract.md) — requirements, scope, success criteria
-- [Architecture](docs/architecture.md) — arc42-based architecture documentation
-- [Demo Mode Explanation](docs/demo-mode-explanation.md) — how and why Mock Mode works
-- [Local Docker Mode Explanation](docs/local-docker-mode-explanation.md) — the real Vision LLM setup
-- Architecture Decision Records:
-  - [ADR-001 — Public Demo Uses Mock Mode](docs/adr/ADR-001-public-demo-uses-mock-mode.md)
-  - [ADR-002 — Local Docker Uses Real Vision LLM](docs/adr/ADR-002-local-docker-uses-real-vision-llm.md)
-  - [ADR-003 — Use pypdf Instead of PyMuPDF](docs/adr/ADR-003-use-pypdf-instead-of-pymupdf.md)
-  - [ADR-004 — Use Postgres Queue Instead of Redis](docs/adr/ADR-004-postgres-queue-instead-of-redis.md)
-  - [ADR-005 — OpenAI-Compatible Provider Negotiation](docs/adr/ADR-005-openai-compatible-provider-negotiation.md)
-  - [ADR-006 — Vision Output Quality and Observability](docs/adr/ADR-006-vision-output-quality-and-observability.md)
+| Document | What it covers |
+| --- | --- |
+| [Product Contract](docs/product-contract.md) | Requirements, scope, success criteria |
+| [Architecture](docs/architecture.md) | arc42-based architecture documentation |
+| [API Reference](docs/api.md) | Every endpoint, gate, error code, pagination + upload contracts |
+| [Security](docs/security.md) | AuthN/AuthZ model, secrets hygiene, audit trail, residual risks |
+| [Deployment](docs/deployment.md) | Topology, env matrix, migrations, rollback, post-deploy checks |
+| [Runbook](docs/runbook.md) | SRE playbooks: Signal → Diagnose → Fix → Verify |
+| [Local Setup](docs/LOCAL_SETUP.md) | Step-by-step Local Docker Mode guide |
+| [Demo Mode](docs/demo-mode-explanation.md) | How and why Mock Mode works |
+| [Local Docker Mode](docs/local-docker-mode-explanation.md) | The real Vision LLM setup |
+
+Architecture Decision Records:
+
+- [ADR-001 — Public Demo Uses Mock Mode](docs/adr/ADR-001-public-demo-uses-mock-mode.md)
+- [ADR-002 — Local Docker Uses Real Vision LLM](docs/adr/ADR-002-local-docker-uses-real-vision-llm.md)
+- [ADR-003 — Use pypdf Instead of PyMuPDF](docs/adr/ADR-003-use-pypdf-instead-of-pymupdf.md)
+- [ADR-004 — Use Postgres Queue Instead of Redis](docs/adr/ADR-004-postgres-queue-instead-of-redis.md)
+- [ADR-005 — OpenAI-Compatible Provider Negotiation](docs/adr/ADR-005-openai-compatible-provider-negotiation.md)
+- [ADR-006 — Vision Output Quality and Observability](docs/adr/ADR-006-vision-output-quality-and-observability.md)
+
 - [Phase Plan](docs/phase-plan.md) — all 12 delivery phases
 
 ## Deployment Status

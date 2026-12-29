@@ -51,3 +51,20 @@ minio-data/
 # Misc
 *.log
 *.tmp
+
+# Playwright (generated per run; never commit sessions or fixtures)
+apps/web/tests/e2e/.auth/
+apps/web/tests/e2e/fixtures/
+apps/web/tests/e2e/test-results/
+apps/web/tests/e2e/playwright-report/
+
+# Coverage artifacts (generated per CI/local run)
+coverage.xml
+apps/web/coverage/
+
+# Personal interview/demo material + learning notes live in the local Obsidian vault only.
+# Committed guards (not just .git/info/exclude) so clones never pick the vault up.
+/obsidian-vault/
+.obsidian/
+docs/interview-screen-share-script.md
+docs/learning/

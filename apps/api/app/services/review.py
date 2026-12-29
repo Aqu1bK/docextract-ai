@@ -66,6 +66,64 @@ def _as_uuid(value: str) -> uuid.UUID:
     return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
 
 
+def load_latest_job_fields(
+    db: Session, user: User, document_id: str
+) -> tuple[Document, ExtractionJob | None, list[ExtractedField]]:
+    """Resolve the org-scoped document, its latest job, and that job's fields.
+
+    THE shared selector for "what did extraction produce for this
+    document": the review read path (``list_document_fields``) and the
+    export builder (``generate_export``) both call this one function, so
+    the two populations cannot drift — the export is by construction a
+    projection of what the reviewer saw. Scoping rule: fields belong to
+    the LATEST job (re-extraction appends a new job's rows rather than
+    overwriting the old ones; an unscoped query would interleave the old
+    verdicts with the new machine values), resolved as newest
+    ``created_at`` with ``id`` as the tie-breaker so two jobs stamped in
+    one transaction still order deterministically.
+
+    Args:
+        db: The request-scoped session.
+        user: The authenticated reader.
+        document_id: Path parameter document id.
+
+    Returns:
+        ``(document, latest_job, fields)`` — ``latest_job`` is None when
+        nothing has been extracted yet, and ``fields`` is alphabetical by
+        field_key so the review UI renders a stable order across polls.
+
+    Raises:
+        NotFoundException: Document absent or outside the caller's org
+            (a 403 would confirm the document exists in another tenant).
+    """
+    document = db.execute(
+        select(Document).where(
+            Document.id == _as_uuid(document_id),
+            Document.organization_id == user.organization_id,
+        )
+    ).scalar_one_or_none()
+    if document is None:
+        raise NotFoundException(details={"document_id": str(document_id)})
+
+    latest_job = db.execute(
+        select(ExtractionJob)
+        .where(ExtractionJob.document_id == document.id)
+        .order_by(ExtractionJob.created_at.desc(), ExtractionJob.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if latest_job is None:
+        return document, None, []
+
+    fields = list(
+        db.execute(
+            select(ExtractedField)
+            .where(ExtractedField.job_id == latest_job.id)
+            .order_by(ExtractedField.field_key)
+        ).scalars()
+    )
+    return document, latest_job, fields
+
+
 def list_document_fields(db: Session, user: User, document_id: str) -> list[ExtractedField]:
     """Return the latest job's extracted fields, ordered by field_key.
 
@@ -92,31 +150,8 @@ def list_document_fields(db: Session, user: User, document_id: str) -> list[Extr
     Raises:
         NotFoundException: Document absent or outside the caller's org.
     """
-    document = db.execute(
-        select(Document).where(
-            Document.id == _as_uuid(document_id),
-            Document.organization_id == user.organization_id,
-        )
-    ).scalar_one_or_none()
-    if document is None:
-        raise NotFoundException(details={"document_id": str(document_id)})
-
-    latest_job = db.execute(
-        select(ExtractionJob)
-        .where(ExtractionJob.document_id == document.id)
-        .order_by(ExtractionJob.created_at.desc())
-        .limit(1)
-    ).scalar_one_or_none()
-    if latest_job is None:
-        return []
-
-    return list(
-        db.execute(
-            select(ExtractedField)
-            .where(ExtractedField.job_id == latest_job.id)
-            .order_by(ExtractedField.field_key)
-        ).scalars()
-    )
+    _, _, fields = load_latest_job_fields(db, user, document_id)
+    return fields
 
 
 def _load_field_for_update_or_404(db: Session, user: User, field_id: str) -> ExtractedField:

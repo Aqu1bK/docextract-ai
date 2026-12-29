@@ -3,10 +3,22 @@
 """Export service: turn an approved document into a deliverable file.
 
 Only approved data leaves the platform: a document must carry
-``status=approved`` before an export row is even minted, and only fields a
-human endorsed (accepted or corrected) make it into the payload — pending
-and rejected fields are held back by design, because export is the moment
-the data stops being "our working copy" and becomes the customer's record.
+``status=approved`` before an export row is even minted, and the payload
+is the VERDICT'S CERTIFIED POPULATION — the latest extraction job's
+fields and tables, every review status included. The document-level
+approval is the gate (approval eligibility already holds required and
+low-confidence fields to a stricter standard), and the export must be a
+projection of the same population the reviewer saw: field selection runs
+through the same ``load_latest_job_fields`` selector the review read
+path uses, so the two cannot drift. A per-status count in the metadata
+makes the population's composition visible without withholding rows —
+an export that silently ships a subset of the certified record is worse
+than one that ships it honestly labelled.
+
+An empty certified population (no extraction job, or a job that
+extracted nothing) is a typed refusal, never a 200 with ``fields:
+[]``: the Export row is minted first, so the refusal is also an
+accountable FAILED record with an audit trail.
 
 Writing the file uses the storage provider's direct upload method: the
 service passes the in-memory bytes to the provider, which writes them to
@@ -31,17 +43,10 @@ from app.db.models import Document, Export, ExtractedField, ExtractedTable, User
 from app.domain.enums import DocumentStatus, ExportFormat, ExportStatus, FieldReviewStatus
 from app.errors import NotFoundException, ValidationException
 from app.services.audit import write_audit_log
+from app.services.review import load_latest_job_fields
 from app.storage.base import StorageProvider
 
 logger = structlog.get_logger(__name__)
-
-# The field statuses that may leave the platform: accepted (human endorsed
-# the machine value) or corrected (human replaced it). Rejected and pending
-# fields are working state, not deliverable state.
-EXPORTABLE_FIELD_STATUSES: tuple[FieldReviewStatus, ...] = (
-    FieldReviewStatus.ACCEPTED,
-    FieldReviewStatus.CORRECTED,
-)
 
 
 def _exportable_value(field: ExtractedField) -> str:
@@ -50,7 +55,8 @@ def _exportable_value(field: ExtractedField) -> str:
     CSV has one value column, so the typed columns collapse in documented
     order: text first, then the number, then the date; a field whose value
     lives in ``value_json`` renders as its JSON encoding. A rejected field
-    never reaches this function.
+    ships too (the verdict certified the population) and its cleared value
+    renders as the empty string.
     """
     if field.value_text is not None:
         return field.value_text
@@ -64,8 +70,14 @@ def _exportable_value(field: ExtractedField) -> str:
 
 
 def _field_record(field: ExtractedField) -> dict[str, Any]:
-    """Project one field row into the JSON export's field record."""
+    """Project one field row into the JSON export's field record.
+
+    ``id`` travels so a consumer can reconcile the export against the
+    review read path row-for-row — the parity the two populations are
+    required to keep.
+    """
     return {
+        "id": str(field.id),
         "field_key": field.field_key,
         "field_label": field.field_label,
         "value_text": field.value_text,
@@ -118,6 +130,11 @@ def _build_json_payload(
             "pipeline_version": settings.PIPELINE_VERSION,
             "schema_version": settings.SCHEMA_VERSION,
             "row_count": len(fields),
+            "table_count": len(tables),
+            "field_status_counts": {
+                status.value: sum(1 for f in fields if f.review_status == status)
+                for status in FieldReviewStatus
+            },
         },
     }
 
@@ -171,6 +188,10 @@ def generate_export(
     storage path, row count, completion time, and the retention expiry the
     future sweeper will enforce.
 
+    The payload's population comes from ``load_latest_job_fields`` — the
+    same selector the review read path uses — so the export is exactly
+    what the reviewer saw and approved, per review status included.
+
     Args:
         db: The request-scoped session (caller owns commit/rollback).
         user: The user requesting the export.
@@ -183,7 +204,9 @@ def generate_export(
 
     Raises:
         NotFoundException: Document absent or outside the caller's org.
-        ValidationException: Document is not approved.
+        ValidationException: Document is not approved, or the certified
+            population is empty (no extraction job, or one that
+            extracted no fields) — never a silent ``fields: []``.
     """
     document = db.execute(
         select(Document).where(
@@ -215,20 +238,19 @@ def generate_export(
     db.flush()
 
     try:
-        fields = list(
-            db.execute(
-                select(ExtractedField)
-                .where(
-                    ExtractedField.document_id == document.id,
-                    ExtractedField.review_status.in_(EXPORTABLE_FIELD_STATUSES),
-                )
-                .order_by(ExtractedField.field_key)
-            ).scalars()
-        )
+        document, latest_job, fields = load_latest_job_fields(db, user, str(document.id))
+        if latest_job is None or not fields:
+            raise ValidationException(
+                details={
+                    "reason": "export_empty",
+                    "document_id": str(document.id),
+                    "has_job": latest_job is not None,
+                }
+            )
         tables = list(
             db.execute(
                 select(ExtractedTable)
-                .where(ExtractedTable.document_id == document.id)
+                .where(ExtractedTable.job_id == latest_job.id)
                 .order_by(ExtractedTable.table_index)
             ).scalars()
         )

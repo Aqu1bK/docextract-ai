@@ -140,6 +140,195 @@ jobs:
       - name: Run migrations
         working-directory: apps/api
         run: alembic upgrade head
+      # Coverage ratchet (Phase 12.1): the floor is the measured reality
+      # at gate introduction rounded down to the nearest 5 (see
+      # CONTRIBUTING.md, "Coverage ratchet"). --cov-report is present
+      # alongside --cov-fail-under so the gate always evaluates a real
+      # report (the pytest-cov no-report gotcha), and coverage.xml is
+      # uploaded below for inspection on any outcome.
       - name: Run pytest
         working-directory: apps/api
-        run: pytest -v
+        run: pytest -v --cov=app --cov-report=xml --cov-fail-under=90
+      - name: Upload backend coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: apps/api/coverage.xml
+
+  # Web quality gate (Phase 12.1): the frontend's typecheck, lint,
+  # component suite with its coverage ratchet, and a production build —
+  # the same commands `make lint` / `make typecheck` / `npm run
+  # test:coverage` run locally, so "green locally" and "green in CI"
+  # stay the same statement. Placeholder NEXT_PUBLIC_* vars at the job
+  # level: Next.js inlines them at build time and the build fails fast
+  # without them (the same pattern deploy.yml documents).
+  web-quality:
+    name: Web Quality (tsc, eslint, vitest, build)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+      NEXT_PUBLIC_SUPABASE_URL: https://ci-placeholder.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key
+      NEXT_PUBLIC_DEMO_MODE: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install dependencies
+        working-directory: apps/web
+        run: npm ci
+      - name: Typecheck
+        working-directory: apps/web
+        run: npx tsc --noEmit
+      - name: Lint
+        working-directory: apps/web
+        run: npx eslint .
+      - name: Component tests with coverage ratchet
+        working-directory: apps/web
+        run: npm run test:coverage
+      - name: Production build
+        working-directory: apps/web
+        run: npm run build
+      - name: Upload frontend coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: apps/web/coverage/
+
+  # E2E (Phase 12.3): the recruiter flow against the real compose stack
+  # in mock mode — deterministic extraction, real Supabase Auth login.
+  # Runs only after the unit suites pass, so a broken API never burns
+  # runner minutes on a browser. Supabase credentials come from repo
+  # secrets (how to add them: CONTRIBUTING.md, "E2E secrets"). No
+  # continue-on-error anywhere: a red E2E job is a finding, not noise.
+  e2e:
+    name: E2E (Playwright, recruiter flow)
+    runs-on: ubuntu-latest
+    needs: [backend-test, web-quality]
+    permissions:
+      contents: read
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_JWT_SECRET: ${{ secrets.SUPABASE_JWT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and start the compose stack (mock mode)
+        run: |
+          EXTRACTION_MODE=mock docker compose -f docker/docker-compose.yml up -d --build
+
+      - name: Wait for API readiness
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:8000/api/v1/healthz/ready && exit 0
+            sleep 2
+          done
+          echo "API did not become ready within 120s"
+          docker compose -f docker/docker-compose.yml logs api
+          exit 1
+
+      # Worker liveness gate (obs #12): gate on LIVE container state —
+      # `ps --status running` lists the worker only while its container is
+      # actually up (log text can lag or lie after a restart). 60s budget;
+      # on timeout print the full state + worker logs into the step log.
+      - name: Wait for worker liveness
+        run: |
+          for i in $(seq 1 30); do
+            docker compose -f docker/docker-compose.yml ps --status running worker | grep -q worker && exit 0
+            sleep 2
+          done
+          echo "worker did not reach running state within 60s"
+          docker compose -f docker/docker-compose.yml ps -a
+          docker compose -f docker/docker-compose.yml logs --tail=100 worker
+          exit 1
+
+      - name: Wait for the web server
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://localhost:3000 && exit 0
+            sleep 2
+          done
+          echo "Web did not become reachable within 120s"
+          docker compose -f docker/docker-compose.yml logs web
+          exit 1
+
+      # Idempotent ensure-step: the four demo auth users must exist in
+      # Supabase before any login. stdlib-only script — the job's
+      # preinstalled python3 runs it, no pip install.
+      - name: Ensure demo auth users
+        run: python3 scripts/create_auth_users.py
+
+      # Pristine deterministic world: truncate + reseed (2 approved sample
+      # documents with finished extractions) + storage purge. Runs via
+      # `compose run api` so the one-off container inherits the api
+      # service's environment block (DATABASE_URL, Supabase secrets,
+      # storage creds) — a bare `docker run` one-off inherits nothing.
+      # The repo is mounted for scripts/, which the api image does not
+      # contain; --no-deps leaves the already-running stack untouched.
+      - name: Reset demo data
+        run: >
+          docker compose -f docker/docker-compose.yml run --rm --no-deps
+          -v "$GITHUB_WORKSPACE:/repo" -w /repo
+          api python scripts/reset_demo.py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Install Playwright chromium
+        working-directory: apps/web
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E
+        working-directory: apps/web
+        run: npm run test:e2e
+
+      # The worker must still be alive after the browser flow — an upload
+      # that "completed" but was never extracted points at a dead worker,
+      # which this catches even when every UI assertion happened to pass.
+      - name: Re-assert worker liveness
+        run: |
+          out=$(docker compose -f docker/docker-compose.yml ps --status running worker)
+          [ -n "$out" ] && exit 0
+          echo "worker no longer running after the E2E flow"
+          docker compose -f docker/docker-compose.yml ps -a
+          docker compose -f docker/docker-compose.yml logs --tail=100 worker
+          exit 1
+
+      # Failure dump (obs #12): state + logs + the extraction_jobs rows +
+      # the worker's EXTRACTION_MODE, so a red E2E run names its cause in
+      # its own log without repo-admin access to the runner daemon.
+      - name: Dump compose state and logs on failure
+        if: failure()
+        run: |
+          docker compose -f docker/docker-compose.yml ps -a
+          docker compose -f docker/docker-compose.yml logs --tail=100 worker
+          docker compose -f docker/docker-compose.yml exec -T db psql -U docextract -d docextract \
+            -c "SELECT status, count(*) FROM extraction_jobs GROUP BY status; \
+                SELECT id, status, attempts, error_code FROM extraction_jobs \
+                ORDER BY created_at DESC LIMIT 5;"
+          docker compose -f docker/docker-compose.yml exec -T worker printenv EXTRACTION_MODE
+
+      - name: Upload Playwright report and traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            apps/web/tests/e2e/playwright-report/
+            apps/web/tests/e2e/test-results/

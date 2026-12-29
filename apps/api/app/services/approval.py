@@ -4,10 +4,13 @@
 
 A document may be approved only when every human-required question has a
 human-endorsed answer: each required field resolved (accepted or corrected),
-and no low-confidence field still pending. Those are the two blocking
-conditions; each surfaces as its own machine-readable blocker code so a
-client can render exactly what stands between the reviewer and approval
-instead of a generic "cannot approve".
+every required ROLE carried by at least one field (an extraction that
+never produced any spelling of a required role — say, no vendor key at
+all — is an absence no row-level check can see), and no low-confidence
+field still pending. Those are the three blocking conditions; each
+surfaces as its own machine-readable blocker code so a client can render
+exactly what stands between the reviewer and approval instead of a
+generic "cannot approve".
 
 The check and the state change run inside one FOR UPDATE-locked document
 row, so approval is race-free against concurrent approvals: whichever
@@ -23,6 +26,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db.models import Document, ExtractedField, User
 from app.domain.enums import DocumentStatus, FieldReviewStatus
+from app.domain.field_schema import required_field_roles
 from app.errors import ApprovalBlockedException, NotFoundException, ValidationException
 from app.services.audit import write_audit_log
 
@@ -47,12 +51,17 @@ REVIEWABLE_STATUSES: tuple[DocumentStatus, ...] = (
 def check_approval_eligibility(db: Session, document: Document) -> tuple[bool, list[str]]:
     """Report whether the document may be approved, and why not.
 
-    Two blocking conditions, checked in order of severity:
+    Three blocking conditions, checked in order of severity:
 
-    1. A required field is unresolved (pending, rejected, or missing):
+    1. A required ROLE has no field at all (the extraction never
+       produced any spelling of it): an absent answer is the most
+       fundamental defect — there is nothing to resolve, correct, or
+       reject. The role names travel in the exception's
+       ``missing_required_roles`` details.
+    2. A required field is unresolved (pending, rejected, or missing):
        required fields are the fields the downstream consumer cannot live
        without, so an approval without them certifies an incomplete record.
-    2. A low-confidence field is still pending: those are exactly the
+    3. A low-confidence field is still pending: those are exactly the
        fields the pipeline flagged for human eyes; approving while one is
        unreviewed means the machine's guess silently became approved data.
 
@@ -62,8 +71,9 @@ def check_approval_eligibility(db: Session, document: Document) -> tuple[bool, l
 
     Returns:
         ``(eligible, blockers)``: True with an empty list when approvable;
-        False with one ``"required_fields_unresolved"`` or
-        ``"low_confidence_fields_unresolved"`` entry otherwise.
+        otherwise a one-entry list naming the most severe condition:
+        ``"required_field_missing"``, ``"required_fields_unresolved"``,
+        or ``"low_confidence_fields_unresolved"``.
     """
     settings = get_settings()
     fields = list(
@@ -72,21 +82,43 @@ def check_approval_eligibility(db: Session, document: Document) -> tuple[bool, l
         ).scalars()
     )
 
+    missing_roles = _missing_required_roles(fields, document.document_type)
+    if missing_roles:
+        return (False, ["required_field_missing"])
+
     required_unresolved = [
         f for f in fields if f.is_required and f.review_status not in RESOLVED_FIELD_STATUSES
     ]
+    if required_unresolved:
+        return (False, ["required_fields_unresolved"])
+
     low_confidence_unresolved = [
         f
         for f in fields
         if f.confidence < decimal.Decimal(str(settings.CONFIDENCE_THRESHOLD))
         and f.review_status == FieldReviewStatus.PENDING
     ]
-
-    if required_unresolved:
-        return (False, ["required_fields_unresolved"])
     if low_confidence_unresolved:
         return (False, ["low_confidence_fields_unresolved"])
     return (True, [])
+
+
+def _missing_required_roles(fields: list[ExtractedField], document_type: str | None) -> list[str]:
+    """Return the required roles NO present field satisfies, canonical order.
+
+    The row-level ``required_fields_unresolved`` check can only see rows
+    that exist; a document whose extraction never produced any spelling
+    of a required role (the live vision export that emitted no vendor
+    field at all) would otherwise pass approval silently. A role is
+    satisfied by ANY of its aliases being present — ``bill_number``
+    satisfies the identifier role exactly as ``invoice_number`` does.
+    """
+    present_keys = {f.field_key for f in fields}
+    return [
+        role
+        for role, aliases in required_field_roles(document_type).items()
+        if not aliases & present_keys
+    ]
 
 
 def _load_document_for_update_or_404(db: Session, user: User, document_id: str) -> Document:
@@ -131,7 +163,19 @@ def approve_document(db: Session, user: User, document_id: str) -> Document:
 
     eligible, blockers = check_approval_eligibility(db, document)
     if not eligible:
-        raise ApprovalBlockedException(details={"blockers": blockers})
+        raise ApprovalBlockedException(
+            details={
+                "blockers": blockers,
+                "missing_required_roles": _missing_required_roles(
+                    list(
+                        db.execute(
+                            select(ExtractedField).where(ExtractedField.document_id == document.id)
+                        ).scalars()
+                    ),
+                    document.document_type,
+                ),
+            }
+        )
 
     document.status = DocumentStatus.APPROVED
     db.flush()
