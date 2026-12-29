@@ -165,6 +165,11 @@ describe('DocumentDetailView — transition-driven invalidation (11.7)', () => {
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     });
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    // Initialize the world BEFORE mounting — a stale extraction status
+    // from a previous test would sweep on mount (the undefined→reviewable
+    // race branch) and pollute this test's count.
+    setWorld('processing');
     const view = render(
       <QueryClientProvider client={queryClient}>
         <DocumentDetailView documentId={DOC_ID} userRoles={['reviewer']} />
@@ -193,6 +198,29 @@ describe('DocumentDetailView — transition-driven invalidation (11.7)', () => {
     await waitFor(() => {
       expect(invalidateSpy).toHaveBeenCalledTimes(4);
     });
+  });
+
+  it('sweeps once when the first poll lands directly in reviewable with empty fields (undefined→reviewable race)', () => {
+    // Fast extraction: the FIRST status observation is already reviewable
+    // (no pipeline→reviewable flip), and the fields query is still empty
+    // from its mount fetch. The sweep must fire once here — then stop.
+    setWorld('needs_review');
+    const { invalidateSpy } = renderView();
+
+    expect(invalidateSpy).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not re-sweep while a reviewable document legitimately has no fields', () => {
+    setWorld('needs_review');
+    const { invalidateSpy, rerender } = renderView();
+
+    rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <DocumentDetailView documentId={DOC_ID} userRoles={['reviewer']} />
+      </QueryClientProvider>,
+    );
+
+    expect(invalidateSpy).toHaveBeenCalledTimes(4);
   });
 });
 

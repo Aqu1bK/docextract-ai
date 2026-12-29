@@ -236,20 +236,19 @@ jobs:
           docker compose -f docker/docker-compose.yml logs api
           exit 1
 
-      # Worker liveness gate (obs #12): an api that answers while the
-      # worker is dead produces exactly the confusing E2E failures we
-      # shipped once (jobs never process, fields never appear). 60s
-      # budget for the boot sequence; on timeout dump state + logs so
-      # the boot failure is visible in the step log.
+      # Worker liveness gate (obs #12): gate on LIVE container state —
+      # `ps --status running` lists the worker only while its container is
+      # actually up (log text can lag or lie after a restart). 60s budget;
+      # on timeout print the full state + worker logs into the step log.
       - name: Wait for worker liveness
         run: |
           for i in $(seq 1 30); do
-            docker compose -f docker/docker-compose.yml logs worker | grep -q worker_booting && exit 0
+            docker compose -f docker/docker-compose.yml ps --status running worker | grep -q worker && exit 0
             sleep 2
           done
-          echo "worker did not report worker_booting within 60s"
+          echo "worker did not reach running state within 60s"
           docker compose -f docker/docker-compose.yml ps -a
-          docker compose -f docker/docker-compose.yml logs worker
+          docker compose -f docker/docker-compose.yml logs --tail=100 worker
           exit 1
 
       - name: Wait for the web server
@@ -299,14 +298,31 @@ jobs:
         working-directory: apps/web
         run: npm run test:e2e
 
-      # Failure dump (obs #12): state + logs for any failed E2E run, so
-      # a dead worker / stuck compose is diagnosable from the job log
-      # without repo-admin access to the runner's docker daemon.
+      # The worker must still be alive after the browser flow — an upload
+      # that "completed" but was never extracted points at a dead worker,
+      # which this catches even when every UI assertion happened to pass.
+      - name: Re-assert worker liveness
+        run: |
+          out=$(docker compose -f docker/docker-compose.yml ps --status running worker)
+          [ -n "$out" ] && exit 0
+          echo "worker no longer running after the E2E flow"
+          docker compose -f docker/docker-compose.yml ps -a
+          docker compose -f docker/docker-compose.yml logs --tail=100 worker
+          exit 1
+
+      # Failure dump (obs #12): state + logs + the extraction_jobs rows +
+      # the worker's EXTRACTION_MODE, so a red E2E run names its cause in
+      # its own log without repo-admin access to the runner daemon.
       - name: Dump compose state and logs on failure
         if: failure()
         run: |
           docker compose -f docker/docker-compose.yml ps -a
-          docker compose -f docker/docker-compose.yml logs --tail 100
+          docker compose -f docker/docker-compose.yml logs --tail=100 worker
+          docker compose -f docker/docker-compose.yml exec -T db psql -U docextract -d docextract \
+            -c "SELECT status, count(*) FROM extraction_jobs GROUP BY status; \
+                SELECT id, status, attempts, error_code FROM extraction_jobs \
+                ORDER BY created_at DESC LIMIT 5;"
+          docker compose -f docker/docker-compose.yml exec -T worker printenv EXTRACTION_MODE
 
       - name: Upload Playwright report and traces
         if: always()
