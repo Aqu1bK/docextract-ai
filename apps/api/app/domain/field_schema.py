@@ -1,0 +1,58 @@
+# docextract-ai/apps/api/app/domain/field_schema.py
+
+"""The per-document-type required-field schema: one definition, every provider.
+
+Required-ness is a property of the DOCUMENT-TYPE contract — the fields a
+downstream consumer cannot live without — not of the extraction backend
+that happened to read the page. The same invoice gates approval the same
+way whether the mock, the regex parser, or a vision LLM extracted it, so
+the definition lives here once and the persistence write path stamps it
+onto every row (``workers/persistence.py``); providers never carry it.
+This is what closes the vision-path approval gap: vision field keys are
+the model's own names, and without this schema no vision row could ever
+block approval on a missing required value.
+
+Keys are matched as EXACT aliases. Real invoices name the same role
+differently across senders and extraction backends (``bill_number`` vs
+``invoice_number``, ``grand_total`` vs ``total_amount``), so each role
+lists the aliases observed in this repo's providers and live vision
+output; a key outside the alias sets is optional. New aliases are a
+one-line data change here, reviewed like any contract change.
+"""
+
+from functools import cache
+
+# The roles an invoice cannot be missing, each with the aliases the
+# providers and live vision output have used for it.
+_INVOICE_IDENTIFIER = frozenset({"invoice_number", "bill_number", "bill_no", "bill_id"})
+_INVOICE_TOTAL = frozenset({"invoice_total", "total_amount", "grand_total"})
+_INVOICE_DATE = frozenset({"due_date", "invoice_date", "bill_date"})
+_INVOICE_VENDOR = frozenset({"vendor_name", "vendor", "seller_name", "supplier_name"})
+
+#: Document type → required key aliases. ``invoice`` is this product's
+#: primary contract and the fallback for doc types without their own
+#: entry: an unrecognized type keeps the approval gate strict rather
+#: than silently disabling it. New document types are a data change
+#: here plus their provider-side classifier vocabulary, nothing else.
+REQUIRED_FIELDS_BY_DOC_TYPE: dict[str, frozenset[str]] = {
+    "invoice": _INVOICE_IDENTIFIER | _INVOICE_TOTAL | _INVOICE_DATE | _INVOICE_VENDOR,
+}
+
+
+@cache
+def required_field_keys(document_type: str | None) -> frozenset[str]:
+    """Return the field keys the document type's contract marks required.
+
+    Args:
+        document_type: The document type from the extraction run's
+            prediction (or the document's existing classification). None
+            and unknown values fall back to the ``invoice`` contract.
+
+    Returns:
+        The exact field keys that must be resolved before the document
+        may be approved. Frozen and cached: the schema is static data,
+        and the persistence path calls this once per extraction run.
+    """
+    return REQUIRED_FIELDS_BY_DOC_TYPE.get(
+        (document_type or "").strip().lower(), REQUIRED_FIELDS_BY_DOC_TYPE["invoice"]
+    )

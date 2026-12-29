@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.db.models import Document, ExtractedField, ExtractedTable, ExtractionJob
 from app.domain.enums import FieldReviewStatus
+from app.domain.field_schema import required_field_keys
 from app.schemas.extraction import ExtractionResult
 
 logger = structlog.get_logger(__name__)
@@ -174,6 +175,20 @@ def persist_extraction_results(
     session.execute(delete(ExtractedField).where(ExtractedField.job_id == job.id))
     session.execute(delete(ExtractedTable).where(ExtractedTable.job_id == job.id))
 
+    # Required-ness comes from the document-type schema (one definition,
+    # every provider) — never from the provider, whose field DTO does not
+    # carry it. The run's own type prediction is authoritative; the
+    # document's existing classification is the fallback (e.g. a
+    # re-extraction whose provider returns no prediction). Without this
+    # stamp every row reads is_required=False and the approval gate's
+    # required-field blocker can never fire.
+    document_type = (
+        result.document_type_prediction.type
+        if result.document_type_prediction is not None
+        else document.document_type
+    )
+    required_keys = required_field_keys(document_type)
+
     for field in result.fields:
         session.add(
             ExtractedField(
@@ -187,7 +202,7 @@ def persist_extraction_results(
                 page_number=field.page_number,
                 evidence_span=field.evidence_span,
                 review_status=FieldReviewStatus.PENDING,
-                is_required=False,
+                is_required=field.key in required_keys,
                 **_column_value(field.value),
             )
         )
@@ -215,4 +230,6 @@ def persist_extraction_results(
         document_id=str(document.id),
         field_count=len(result.fields),
         table_count=len(result.tables),
+        document_type=document_type,
+        required_fields=sorted(required_keys & {f.key for f in result.fields}),
     )
