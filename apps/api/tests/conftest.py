@@ -330,7 +330,7 @@ def storage_override() -> Iterator[FakeStorageProvider]:
 
 @pytest.fixture
 def seed_document_with_fields(db_session: Session) -> Callable[..., Document]:
-    """Return a helper that seeds a document plus three extracted fields.
+    """Return a helper that seeds a document plus five extracted fields.
 
     The three fields model the review states a real document arrives with:
     one low-confidence required field the reviewer must resolve, one
@@ -346,7 +346,7 @@ def seed_document_with_fields(db_session: Session) -> Callable[..., Document]:
         db_session: The per-test rollback session all seeded rows go into.
 
     Returns:
-        A helper creating (org, user, job, document, 3 fields) per call;
+        A helper creating (org, user, job, document, 5 fields) per call;
         each call gets fresh rows so tests never share state.
     """
 
@@ -355,7 +355,7 @@ def seed_document_with_fields(db_session: Session) -> Callable[..., Document]:
         org_slug: str = "review-test-org",
         roles: list[str] | None = None,
     ) -> Document:
-        """Create org/user/job/document plus 3 fields; return the document.
+        """Create org/user/job/document plus 5 fields; return the document.
 
         The user is seeded with roles directly (default: reviewer) so tests
         never need a second user that could collide on email across orgs
@@ -465,6 +465,39 @@ def seed_document_with_fields(db_session: Session) -> Callable[..., Document]:
                 field_label="Vendor Note",
                 value_text="Payable within 30 days",
                 confidence=decimal.Decimal("0.4100"),
+                source="mock",
+                page_number=1,
+                review_status=FieldReviewStatus.PENDING,
+                is_required=False,
+            ),
+            # The document-type schema's four required roles must each be
+            # carried by SOME key, or approval's required_field_missing
+            # blocker would fire on every fixture-based document: these
+            # two satisfy the date and vendor roles. Row-level
+            # is_required stays False (high confidence, pending) so the
+            # unresolved/low-confidence blockers behave exactly as the
+            # original three fields shaped them.
+            ExtractedField(
+                organization_id=org.id,
+                document_id=document.id,
+                job_id=job.id,
+                field_key="vendor_name",
+                field_label="Vendor Name",
+                value_text="Nordwind GmbH",
+                confidence=decimal.Decimal("0.9500"),
+                source="mock",
+                page_number=1,
+                review_status=FieldReviewStatus.PENDING,
+                is_required=False,
+            ),
+            ExtractedField(
+                organization_id=org.id,
+                document_id=document.id,
+                job_id=job.id,
+                field_key="due_date",
+                field_label="Due Date",
+                value_text="2026-01-15",
+                confidence=decimal.Decimal("0.9500"),
                 source="mock",
                 page_number=1,
                 review_status=FieldReviewStatus.PENDING,

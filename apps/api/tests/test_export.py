@@ -105,13 +105,13 @@ class TestJsonExport:
         assert resp.status_code == 201
         body = resp.json()
         assert body["status"] == "completed"
-        assert body["row_count"] == 3
+        assert body["row_count"] == 5
 
         bucket = _fake_bucket(client_with_db)
         assert body["storage_path"] in bucket.objects
         payload = json.loads(bucket.objects[body["storage_path"]])
         assert payload["document_id"] == str(document.id)
-        assert len(payload["fields"]) == 3
+        assert len(payload["fields"]) == 5
 
     def test_export_includes_extraction_mode(
         self,
@@ -165,7 +165,7 @@ class TestCsvExport:
         csv_text = bucket.objects[body["storage_path"]].decode("utf-8")
         lines = [line for line in csv_text.splitlines() if line]
         assert lines[0] == "field_key,value,confidence,review_status"
-        assert len(lines) == 4  # header + all 3 certified fields (rejected ships, value empty)
+        assert len(lines) == 6  # header + all 5 certified fields (statuses ship, values honest)
 
 
 class TestExportContent:
@@ -197,17 +197,27 @@ class TestExportContent:
             headers=_headers(create_test_token(EMAIL)),
         )
         assert resp.status_code == 201
-        assert resp.json()["row_count"] == 3
+        assert resp.json()["row_count"] == 5
         bucket = _fake_bucket(client_with_db)
         payload = json.loads(bucket.objects[resp.json()["storage_path"]])
         records = {f["field_key"]: f for f in payload["fields"]}
-        assert set(records) == {"invoice_total", "invoice_number", "vendor_note"}
+        assert set(records) == {
+            "invoice_total",
+            "invoice_number",
+            "vendor_note",
+            "vendor_name",
+            "due_date",
+        }
         assert records["invoice_total"]["review_status"] == "corrected"
         assert records["invoice_number"]["review_status"] == "accepted"
         assert records["vendor_note"]["review_status"] == "rejected"
         assert records["vendor_note"]["value_text"] is None
+        # The two role-carrier fields stay pending inside the approved
+        # document: the verdict certified the population, not each row.
+        assert records["vendor_name"]["review_status"] == "pending"
+        assert records["due_date"]["review_status"] == "pending"
         assert payload["metadata"]["field_status_counts"] == {
-            "pending": 0,
+            "pending": 2,
             "accepted": 1,
             "corrected": 1,
             "rejected": 1,
@@ -281,7 +291,7 @@ class TestExportContent:
         ).scalar_one_or_none()
         assert audit_row is not None
         assert audit_row.metadata_json["format"] == "json"
-        assert audit_row.metadata_json["row_count"] == 3
+        assert audit_row.metadata_json["row_count"] == 5
 
 
 class TestListExports:
@@ -407,11 +417,11 @@ class TestExportPopulationParity:
             headers=_headers(create_test_token(EMAIL)),
         )
         assert export.status_code == 201
-        assert export.json()["row_count"] == 3
+        assert export.json()["row_count"] == 5
         bucket = _fake_bucket(client_with_db)
         payload = json.loads(bucket.objects[export.json()["storage_path"]])
         assert {f["review_status"] for f in payload["fields"]} == {"pending"}
-        assert payload["metadata"]["field_status_counts"]["pending"] == 3
+        assert payload["metadata"]["field_status_counts"]["pending"] == 5
 
     def test_export_scopes_to_the_latest_job(
         self,

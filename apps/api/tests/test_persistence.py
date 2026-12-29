@@ -129,9 +129,10 @@ def _vision_field(key: str, value: object, confidence: float = 0.95) -> FieldDTO
 def _vision_invoice_result(document_id: uuid.UUID) -> ExtractionResult:
     """An all-high-confidence pending vision invoice, the live gap's shape.
 
-    Required-schema keys (bill_number / grand_total / due_date) sit beside
-    an optional one (company_email) — every field 0.95, none resolved, so
-    only the required-field blocker may hold approval back.
+    Required-schema keys (bill_number / grand_total / due_date /
+    vendor_name — one alias per required role) sit beside an optional one
+    (company_email) — every field 0.95, none resolved, so only the
+    required-field blockers may hold approval back.
     """
     return ExtractionResult(
         document_id=str(document_id),
@@ -139,6 +140,7 @@ def _vision_invoice_result(document_id: uuid.UUID) -> ExtractionResult:
             _vision_field("bill_number", "INV/2026/0091"),
             _vision_field("grand_total", "4120.50"),
             _vision_field("due_date", "2026-01-15"),
+            _vision_field("vendor_name", "Nordwind GmbH"),
             _vision_field("company_email", "accounts@nordwind.example"),
         ],
         tables=[],
@@ -273,7 +275,7 @@ class TestVisionApprovalGate:
             .scalars()
             .all()
         )
-        assert len(required_ids) == 3  # bill_number, grand_total, due_date
+        assert len(required_ids) == 4  # bill_number, grand_total, due_date, vendor_name
         for field_id in required_ids:
             resp = client_with_db.post(f"/api/v1/review/fields/{field_id}/accept", headers=headers)
             assert resp.status_code == 200
@@ -404,7 +406,11 @@ class TestLiveVisionExportVocabulary:
         )
         assert blocked.status_code == 409
         assert blocked.json()["error"]["code"] == "APPROVAL_BLOCKED"
-        assert "required_fields_unresolved" in blocked.json()["error"]["details"]["blockers"]
+        # Severity ordering: the absent vendor role outranks the three
+        # unresolved required ROWS — the most fundamental defect reports
+        # first, per the eligibility check's order of severity.
+        assert blocked.json()["error"]["details"]["blockers"] == ["required_field_missing"]
+        assert blocked.json()["error"]["details"]["missing_required_roles"] == ["vendor"]
 
         required_rows = (
             db_session.execute(
@@ -428,7 +434,17 @@ class TestLiveVisionExportVocabulary:
             resp = client_with_db.post(f"/api/v1/review/fields/{field_id}/accept", headers=headers)
             assert resp.status_code == 200
 
-        approved = client_with_db.post(
+        # The live vocabulary emits NO vendor-role alias, so even with
+        # every present required row resolved, approval stays blocked —
+        # by the required_field_missing blocker (the role has no field at
+        # all), not by row state. This is the live export's real fate,
+        # not a test defect: the document genuinely lacks a required
+        # role, and silently approving it is the failure this gate exists
+        # to prevent.
+        still_blocked = client_with_db.post(
             f"/api/v1/review/documents/{document.id}/approve", headers=headers
         )
-        assert approved.status_code == 200
+        assert still_blocked.status_code == 409
+        assert still_blocked.json()["error"]["code"] == "APPROVAL_BLOCKED"
+        assert still_blocked.json()["error"]["details"]["blockers"] == ["required_field_missing"]
+        assert still_blocked.json()["error"]["details"]["missing_required_roles"] == ["vendor"]

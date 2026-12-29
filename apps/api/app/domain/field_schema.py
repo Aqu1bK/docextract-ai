@@ -55,6 +55,49 @@ REQUIRED_FIELDS_BY_DOC_TYPE: dict[str, frozenset[str]] = {
 
 
 @cache
+def required_field_roles(document_type: str | None) -> dict[str, frozenset[str]]:
+    """Return the document type's required roles with their key aliases.
+
+    Roles — not raw keys — are the approval gate's unit of judgment: a
+    role is satisfied when ANY of its aliases is present, so an invoice
+    that says ``bill_number`` satisfies the identifier role exactly as
+    one saying ``invoice_number`` does. The persistence stamping works
+    per key (``required_field_keys``); the missing-role blocker works
+    per role — a document that simply lacks every spelling of a required
+    role must not pass approval silently.
+
+    Args:
+        document_type: Same resolution as ``required_field_keys`` — None
+            and unknown values fall back to the ``invoice`` contract.
+
+    Returns:
+        ``{role_name: aliases}`` in canonical role order. Frozen alias
+        sets; the dict is rebuilt per call from static data.
+    """
+    doc_type = (document_type or "").strip().lower()
+    if doc_type == "invoice":
+        return {
+            "identifier": _INVOICE_IDENTIFIER,
+            "total": _INVOICE_TOTAL,
+            "date": _INVOICE_DATE,
+            "vendor": _INVOICE_VENDOR,
+        }
+    # Unknown types fall back to the invoice contract's roles (the same
+    # strictness required_field_keys applies), built from its key set.
+    keys = required_field_keys(document_type)
+    return {
+        role: frozenset(aliases & keys)
+        for role, aliases in (
+            ("identifier", _INVOICE_IDENTIFIER),
+            ("total", _INVOICE_TOTAL),
+            ("date", _INVOICE_DATE),
+            ("vendor", _INVOICE_VENDOR),
+        )
+        if aliases & keys
+    }
+
+
+@cache
 def required_field_keys(document_type: str | None) -> frozenset[str]:
     """Return the field keys the document type's contract marks required.
 
