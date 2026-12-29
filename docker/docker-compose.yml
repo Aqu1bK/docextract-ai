@@ -80,14 +80,37 @@ services:
       "
     restart: "no"
 
+  # ─── One-shot migrations (Phase 12: closes the migration/worker race) ─
+  #
+  # Runs Alembic in the API image BEFORE api/worker boot. Without this
+  # gate the worker started in parallel with the API entrypoint's
+  # `alembic upgrade head` and could hit UndefinedTable on a fresh
+  # volume. The api service tags the image so this service reuses it
+  # (no second build).
+  migrate:
+    image: docextract-api:latest
+    command: alembic upgrade head
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://docextract:${POSTGRES_PASSWORD:-localdev}@db:5432/docextract
+      SUPABASE_URL: ${SUPABASE_URL:-http://localhost:9999}
+      SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-super-secret-jwt-token-with-at-least-32-characters-long}
+
   api:
     build:
       context: ..
       dockerfile: docker/Dockerfile.api
+    image: docextract-api:latest
+    restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
       s3-init:
+        condition: service_completed_successfully
+      migrate:
         condition: service_completed_successfully
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -111,17 +134,20 @@ services:
       JWT_ISSUER: ${SUPABASE_URL:-http://localhost:9999}/auth/v1
     ports:
       - "8000:8000"
-    command: >
-      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
 
   worker:
     build:
       context: ..
       dockerfile: docker/Dockerfile.worker
+    image: docextract-worker:latest
+    restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
       s3-init:
+        condition: service_completed_successfully
+      migrate:
         condition: service_completed_successfully
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -157,6 +183,7 @@ services:
     environment:
       # Server-side SSR: Docker-internal URL to reach the API container
       API_URL: http://api:8000/api/v1
+    restart: unless-stopped
     depends_on:
       - api
     ports:
