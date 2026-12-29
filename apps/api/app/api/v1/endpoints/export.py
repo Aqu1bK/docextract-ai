@@ -94,10 +94,13 @@ def create_export(
 ) -> ExportOut:
     """Generate and store one export (JSON or CSV) for an approved document.
 
-    The export flows through the real service path: only accepted or
-    corrected fields enter the payload, the file lands in object storage
-    under the organization's export namespace, and the audit row records
-    the format and row count.
+    The export flows through the real service path: the payload is the
+    approved document's certified population (the latest extraction
+    job's fields and tables, via the same selector the review read path
+    uses), the file lands in object storage under the organization's
+    export namespace, and the audit row records the format and row
+    count. An empty certified population is a typed 400, never an empty
+    200.
     """
     export = generate_export(db, user, document_id, req.format, storage)
     db.commit()
