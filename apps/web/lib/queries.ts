@@ -301,11 +301,19 @@ export function useRevertField(documentId: string) {
   });
 }
 
-/** Approve the document (the backend enforces the blocking conditions). */
+/**
+ * Approve the document (the backend enforces the blocking conditions).
+ *
+ * `retry: false` is stated explicitly even though it is TanStack's
+ * mutation default: a 409 APPROVAL_BLOCKED is a refusal against current
+ * resource state (RFC 9110 §15.5.10) — retrying unchanged cannot
+ * succeed, and the panel renders the refusal's blockers instead.
+ */
 export function useApproveDocument(documentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => api.approveDocument(documentId),
+    retry: false,
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['document', documentId] });
       void queryClient.invalidateQueries({ queryKey: ['documents'] });

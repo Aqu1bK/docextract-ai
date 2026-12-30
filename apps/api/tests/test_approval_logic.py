@@ -15,8 +15,9 @@ import decimal
 import pytest
 from sqlalchemy import select
 
-from app.db.models import AuditLog, Document, ExtractedField
+from app.db.models import AuditLog, Document, ExtractedField, ExtractionJob
 from app.domain.enums import DocumentStatus, FieldReviewStatus
+from app.services.approval import check_approval_eligibility
 
 pytestmark = [pytest.mark.usefixtures("storage_override")]
 
@@ -284,10 +285,23 @@ class TestMissingRequiredRole:
     """The blocker for required roles NO field carries at all.
 
     The row-level required_fields_unresolved check can only see rows
-    that exist; the live vision export that emitted no vendor key
-    proved a document can lack a required ROLE entirely and (before
-    this blocker) pass approval silently.
+    that exist; a document can lack a required ROLE entirely and (before
+    this blocker) pass approval silently. Per ADR-007 the required roles
+    are identifier / total / date — the vendor role was removed from the
+    contract (FR-016 never listed it; a restaurant bill's vendor is the
+    letterhead), so these drills use the DATE role.
     """
+
+    def _delete_date_role(self, db_session, document) -> None:
+        """Remove every spelling of the date role from the document."""
+        for row in db_session.execute(
+            select(ExtractedField).where(
+                ExtractedField.document_id == document.id,
+                ExtractedField.field_key.in_(["date", "due_date", "invoice_date", "bill_date"]),
+            )
+        ).scalars():
+            db_session.delete(row)
+        db_session.flush()
 
     def test_required_field_missing_blocks_until_role_carried(
         self,
@@ -297,23 +311,14 @@ class TestMissingRequiredRole:
         seed_document_with_fields,
         db_session,
     ) -> None:
-        """Deleting the vendor row blocks approval even with the rest resolved."""
+        """Deleting the date row blocks approval even with the rest resolved."""
         email = "reviewer@t.dev"
         headers = _headers(create_test_token(email))
         document = seed_document_with_fields()
 
         _resolve_all_fields(client_with_db, create_test_token, db_session, document, email)
 
-        # Remove every spelling of the vendor role: approval must refuse
-        # even though every PRESENT required row is resolved.
-        vendor_row = db_session.execute(
-            select(ExtractedField).where(
-                ExtractedField.document_id == document.id,
-                ExtractedField.field_key == "vendor_name",
-            )
-        ).scalar_one()
-        db_session.delete(vendor_row)
-        db_session.flush()
+        self._delete_date_role(db_session, document)
 
         blocked = client_with_db.post(
             f"/api/v1/review/documents/{document.id}/approve", headers=headers
@@ -321,16 +326,19 @@ class TestMissingRequiredRole:
         assert blocked.status_code == 409
         assert blocked.json()["error"]["code"] == "APPROVAL_BLOCKED"
         assert blocked.json()["error"]["details"]["blockers"] == ["required_field_missing"]
-        assert blocked.json()["error"]["details"]["missing_required_roles"] == ["vendor"]
+        assert blocked.json()["error"]["details"]["missing_required_roles"] == ["date"]
 
         # Carrying the role again (any alias would do) clears the gate.
+        any_row = db_session.execute(
+            select(ExtractedField).where(ExtractedField.document_id == document.id).limit(1)
+        ).scalar_one()
         restored = ExtractedField(
-            organization_id=vendor_row.organization_id,
+            organization_id=any_row.organization_id,
             document_id=document.id,
-            job_id=vendor_row.job_id,
-            field_key="seller_name",
-            field_label="Seller Name",
-            value_text="Nordwind GmbH",
+            job_id=any_row.job_id,
+            field_key="invoice_date",
+            field_label="Invoice Date",
+            value_text="2026-01-15",
             confidence=decimal.Decimal("0.9800"),
             source="mock",
             page_number=1,
@@ -346,3 +354,165 @@ class TestMissingRequiredRole:
         assert approved.status_code == 200
         db_session.expire_all()
         assert db_session.get(Document, document.id).status == DocumentStatus.APPROVED
+
+    def test_vendor_absence_never_blocks(
+        self,
+        client_with_db,
+        create_test_token,
+        seed_test_user,
+        seed_document_with_fields,
+        db_session,
+    ) -> None:
+        """ADR-007: a document with NO vendor key approves once roles clear.
+
+        Pins the decision behind the live 409 on two restaurant bills
+        (5c214930, eb6f11d5): the vendor is the letterhead there, and no
+        extraction emits a vendor spelling — blocking approval on it made
+        ordinary invoices permanently unapprovable.
+        """
+        email = "reviewer@t.dev"
+        headers = _headers(create_test_token(email))
+        document = seed_document_with_fields()
+
+        _resolve_all_fields(client_with_db, create_test_token, db_session, document, email)
+
+        for row in db_session.execute(
+            select(ExtractedField).where(
+                ExtractedField.document_id == document.id,
+                ExtractedField.field_key.in_(
+                    ["vendor_name", "vendor", "seller_name", "supplier_name"]
+                ),
+            )
+        ).scalars():
+            db_session.delete(row)
+        db_session.flush()
+
+        approved = client_with_db.post(
+            f"/api/v1/review/documents/{document.id}/approve", headers=headers
+        )
+        assert approved.status_code == 200
+
+
+class TestEligibilityParity:
+    """PARITY FIXTURES — server verdicts for the table the client mirrors.
+
+    The review UI computes the SAME blockers client-side
+    (apps/web/components/review/document-actions.tsx :: computeBlockers)
+    over the SAME fixture rows, asserted in
+    apps/web/components/review/__tests__/document-actions.test.tsx.
+    Keep the fixture tables in sync on both sides; a change here without
+    its twin breaks the parity invariant the live 409 broke.
+    """
+
+    def _load(self, db_session, document, rows) -> None:
+        """Replace the document's fields with exactly the fixture rows."""
+        for row in db_session.execute(
+            select(ExtractedField).where(ExtractedField.document_id == document.id)
+        ).scalars():
+            db_session.delete(row)
+        db_session.flush()
+        job = db_session.execute(
+            select(ExtractionJob).where(ExtractionJob.document_id == document.id).limit(1)
+        ).scalar_one()
+        for key, status, required, conf, value in rows:
+            db_session.add(
+                ExtractedField(
+                    organization_id=document.organization_id,
+                    document_id=document.id,
+                    job_id=job.id,
+                    field_key=key,
+                    field_label=key.replace("_", " "),
+                    value_text=value,
+                    confidence=decimal.Decimal(conf),
+                    source="mock",
+                    page_number=1,
+                    review_status=FieldReviewStatus[status],
+                    is_required=required,
+                )
+            )
+        db_session.flush()
+
+    FIXTURE_ALL_CLEAR = [
+        ("invoice_number", "ACCEPTED", True, "0.9800", "INV-1"),
+        ("grand_total", "ACCEPTED", True, "0.9800", "100.00"),
+        ("due_date", "ACCEPTED", True, "0.9800", "2026-01-15"),
+    ]
+    FIXTURE_MISSING_TOTAL = [
+        ("invoice_number", "ACCEPTED", True, "0.9800", "INV-1"),
+        ("due_date", "ACCEPTED", True, "0.9800", "2026-01-15"),
+    ]
+    FIXTURE_UNRESOLVED = [
+        ("invoice_number", "ACCEPTED", True, "0.9800", "INV-1"),
+        ("invoice_total", "PENDING", True, "0.4200", "100.00"),
+        ("due_date", "ACCEPTED", True, "0.9800", "2026-01-15"),
+    ]
+    FIXTURE_LOW_CONFIDENCE = FIXTURE_ALL_CLEAR + [
+        ("vendor_note", "PENDING", False, "0.4000", "net 30"),
+    ]
+
+    def test_fixture_all_clear_is_eligible(
+        self, seed_test_user, seed_document_with_fields, db_session
+    ) -> None:
+        document = seed_document_with_fields()
+        self._load(db_session, document, self.FIXTURE_ALL_CLEAR)
+        document.document_type = "invoice"
+        db_session.flush()
+        assert check_approval_eligibility(db_session, document) == (True, [])
+
+    def test_fixture_missing_total_refuses_with_role_names(
+        self, seed_test_user, seed_document_with_fields, db_session
+    ) -> None:
+        document = seed_document_with_fields()
+        self._load(db_session, document, self.FIXTURE_MISSING_TOTAL)
+        document.document_type = "invoice"
+        db_session.flush()
+        eligible, blockers = check_approval_eligibility(db_session, document)
+        assert (eligible, blockers) == (False, ["required_field_missing"])
+
+    def test_fixture_unresolved_refuses_before_low_confidence(
+        self, seed_test_user, seed_document_with_fields, db_session
+    ) -> None:
+        document = seed_document_with_fields()
+        self._load(db_session, document, self.FIXTURE_UNRESOLVED)
+        document.document_type = "invoice"
+        db_session.flush()
+        assert check_approval_eligibility(db_session, document) == (
+            False,
+            ["required_fields_unresolved"],
+        )
+
+    def test_fixture_low_confidence_refuses(
+        self, seed_test_user, seed_document_with_fields, db_session
+    ) -> None:
+        document = seed_document_with_fields()
+        self._load(db_session, document, self.FIXTURE_LOW_CONFIDENCE)
+        document.document_type = "invoice"
+        db_session.flush()
+        assert check_approval_eligibility(db_session, document) == (
+            False,
+            ["low_confidence_fields_unresolved"],
+        )
+
+    def test_unknown_document_type_still_demands_invoice_roles(
+        self,
+        client_with_db,
+        create_test_token,
+        seed_test_user,
+        seed_document_with_fields,
+        db_session,
+    ) -> None:
+        """Pins the strict fallback (H2): type unknown → invoice roles apply.
+
+        A document classified unknown is NOT excused from the contract —
+        it demands the same identifier/total/date roles as an invoice.
+        """
+        document = seed_document_with_fields()
+        document.document_type = "unknown"
+        db_session.flush()
+
+        blocked = client_with_db.post(
+            f"/api/v1/review/documents/{document.id}/approve",
+            headers=_headers(create_test_token("reviewer@t.dev")),
+        )
+        assert blocked.status_code == 409
+        assert "required_fields_unresolved" in blocked.json()["error"]["details"]["blockers"]
