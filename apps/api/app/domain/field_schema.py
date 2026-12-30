@@ -18,6 +18,14 @@ differently across senders and extraction backends (``bill_number`` vs
 lists the aliases observed in this repo's providers and live vision
 output; a key outside the alias sets is optional. New aliases are a
 one-line data change here, reviewed like any contract change.
+
+The required set follows the PRODUCT CONTRACT, not extraction reality:
+FR-016 names invoice number, issue date, due date, and total amount as
+the invoice's fields (identifier / date / total). A "vendor" role was
+briefly required here and removed (ADR-007): a real bill's vendor is
+the letterhead — a restaurant bill names no vendor field at all — so
+requiring it made ordinary invoices permanently unapprovable. Vendor
+names remain welcome as optional extracted values.
 """
 
 from functools import cache
@@ -25,24 +33,24 @@ from functools import cache
 # The roles an invoice cannot be missing, each with the aliases the
 # providers and live vision output have used for it.
 #
-# Audit note (2026-12-30, against the live vision export a63894ff — the
-# provider's actual emitted vocabulary: bill_number, grand_total, date,
-# item_total, subtotal, paid_amount, customer_name, customer_contact,
-# staff_name, time, payment_method, bill_status, created_by,
-# customer_type, cgst, sgst, full_charge, full_charge_tax,
-# amount_in_words): the vision model names the invoice date with the
-# BARE key ``date`` — now in the date role. ``subtotal``/``item_total``/
-# ``paid_amount``/``full_charge*`` stay OPTIONAL deliberately: partial
-# and payment totals are absent from many legitimate invoices (unpaid,
-# tax-exempt, no line-item breakdown), and requiring them would block
-# approval on good documents — the opposite failure. Tax and party keys
-# (``cgst``/``sgst``/``customer_*``) are likewise not universal. The
-# vocabulary emits NO vendor-role alias at all; see the approval-gate
-# follow-up on required roles with no matching field.
+# Audit notes (2026-12-30, against live vision exports a63894ff and
+# 5c214930/eb6f11d5 — the provider's actual emitted vocabularies):
+# - The vision model names the invoice date with the BARE key ``date`` —
+#   in the date role.
+# - ``subtotal``/``item_total``/``paid_amount``/``full_charge*`` stay
+#   OPTIONAL deliberately: partial and payment totals are absent from
+#   many legitimate invoices (unpaid, tax-exempt, no line-item
+#   breakdown), and requiring them would block approval on good
+#   documents — the opposite failure. Tax and party keys
+#   (``cgst``/``sgst``/``customer_*``) are likewise not universal.
+# - The vendor role was REMOVED (ADR-007): FR-016 never lists a vendor
+#   field, and live restaurant bills carry the vendor as letterhead —
+#   two such bills (5c214930, eb6f11d5) emitted no vendor spelling at
+#   all and were refused approval solely for that invented requirement.
+#   ``vendor_name`` stays a valid optional extraction key.
 _INVOICE_IDENTIFIER = frozenset({"invoice_number", "bill_number", "bill_no", "bill_id"})
 _INVOICE_TOTAL = frozenset({"invoice_total", "total_amount", "grand_total"})
 _INVOICE_DATE = frozenset({"date", "due_date", "invoice_date", "bill_date"})
-_INVOICE_VENDOR = frozenset({"vendor_name", "vendor", "seller_name", "supplier_name"})
 
 #: Document type → required key aliases. ``invoice`` is this product's
 #: primary contract and the fallback for doc types without their own
@@ -50,7 +58,7 @@ _INVOICE_VENDOR = frozenset({"vendor_name", "vendor", "seller_name", "supplier_n
 #: than silently disabling it. New document types are a data change
 #: here plus their provider-side classifier vocabulary, nothing else.
 REQUIRED_FIELDS_BY_DOC_TYPE: dict[str, frozenset[str]] = {
-    "invoice": _INVOICE_IDENTIFIER | _INVOICE_TOTAL | _INVOICE_DATE | _INVOICE_VENDOR,
+    "invoice": _INVOICE_IDENTIFIER | _INVOICE_TOTAL | _INVOICE_DATE,
 }
 
 
@@ -80,7 +88,6 @@ def required_field_roles(document_type: str | None) -> dict[str, frozenset[str]]
             "identifier": _INVOICE_IDENTIFIER,
             "total": _INVOICE_TOTAL,
             "date": _INVOICE_DATE,
-            "vendor": _INVOICE_VENDOR,
         }
     # Unknown types fall back to the invoice contract's roles (the same
     # strictness required_field_keys applies), built from its key set.
@@ -91,7 +98,6 @@ def required_field_roles(document_type: str | None) -> dict[str, frozenset[str]]
             ("identifier", _INVOICE_IDENTIFIER),
             ("total", _INVOICE_TOTAL),
             ("date", _INVOICE_DATE),
-            ("vendor", _INVOICE_VENDOR),
         )
         if aliases & keys
     }

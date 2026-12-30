@@ -159,7 +159,6 @@ class TestRequiredFieldSchema:
         assert {"invoice_number", "bill_number", "bill_no"} <= keys
         assert {"invoice_total", "total_amount", "grand_total"} <= keys
         assert {"due_date", "invoice_date", "bill_date"} <= keys
-        assert {"vendor_name"} <= keys
 
     def test_optional_keys_are_not_required(self) -> None:
         """Keys outside the alias sets stay optional (company_email, cgst)."""
@@ -167,6 +166,7 @@ class TestRequiredFieldSchema:
         assert "company_email" not in keys
         assert "cgst" not in keys
         assert "amount_in_words" not in keys
+        assert "vendor_name" not in keys  # ADR-007: optional, not contract-required
 
     def test_unknown_and_none_types_fall_back_to_invoice(self) -> None:
         """An unrecognized type keeps the gate strict — never disables it."""
@@ -207,6 +207,7 @@ class TestPersistenceStampsRequiredFields:
         assert rows["grand_total"].is_required is True
         assert rows["due_date"].is_required is True
         assert rows["company_email"].is_required is False
+        assert rows["vendor_name"].is_required is False  # ADR-007: optional
 
     def test_without_prediction_the_document_type_is_the_fallback(
         self, client_with_db, seed_document_with_fields, db_session
@@ -275,7 +276,7 @@ class TestVisionApprovalGate:
             .scalars()
             .all()
         )
-        assert len(required_ids) == 4  # bill_number, grand_total, due_date, vendor_name
+        assert len(required_ids) == 3  # bill_number, grand_total, due_date
         for field_id in required_ids:
             resp = client_with_db.post(f"/api/v1/review/fields/{field_id}/accept", headers=headers)
             assert resp.status_code == 200
@@ -300,7 +301,7 @@ class TestVisionApprovalGate:
             .scalars()
             .all()
         )
-        assert [f.field_key for f in pending] == ["company_email"]
+        assert sorted(f.field_key for f in pending) == ["company_email", "vendor_name"]
 
 
 # ---------------------------------------------------------------------------
@@ -406,11 +407,10 @@ class TestLiveVisionExportVocabulary:
         )
         assert blocked.status_code == 409
         assert blocked.json()["error"]["code"] == "APPROVAL_BLOCKED"
-        # Severity ordering: the absent vendor role outranks the three
-        # unresolved required ROWS — the most fundamental defect reports
-        # first, per the eligibility check's order of severity.
-        assert blocked.json()["error"]["details"]["blockers"] == ["required_field_missing"]
-        assert blocked.json()["error"]["details"]["missing_required_roles"] == ["vendor"]
+        # The three required rows are all pending: the unresolved blocker
+        # fires (ADR-007 removed the vendor role, so no missing-role
+        # blocker applies to this vocabulary).
+        assert blocked.json()["error"]["details"]["blockers"] == ["required_fields_unresolved"]
 
         required_rows = (
             db_session.execute(
@@ -434,17 +434,43 @@ class TestLiveVisionExportVocabulary:
             resp = client_with_db.post(f"/api/v1/review/fields/{field_id}/accept", headers=headers)
             assert resp.status_code == 200
 
-        # The live vocabulary emits NO vendor-role alias, so even with
-        # every present required row resolved, approval stays blocked —
-        # by the required_field_missing blocker (the role has no field at
-        # all), not by row state. This is the live export's real fate,
-        # not a test defect: the document genuinely lacks a required
-        # role, and silently approving it is the failure this gate exists
-        # to prevent.
-        still_blocked = client_with_db.post(
+        # Every contracted role is carried and resolved: the document
+        # approves. The optional keys stay pending inside the approved
+        # population — the verdict certified the population, not each row.
+        approved = client_with_db.post(
             f"/api/v1/review/documents/{document.id}/approve", headers=headers
         )
-        assert still_blocked.status_code == 409
-        assert still_blocked.json()["error"]["code"] == "APPROVAL_BLOCKED"
-        assert still_blocked.json()["error"]["details"]["blockers"] == ["required_field_missing"]
-        assert still_blocked.json()["error"]["details"]["missing_required_roles"] == ["vendor"]
+        assert approved.status_code == 200
+        db_session.expire_all()
+        final = db_session.get(Document, document.id)
+        assert final.status == DocumentStatus.APPROVED
+        optional_pending = (
+            db_session.execute(
+                select(ExtractedField.field_key).where(
+                    ExtractedField.document_id == document.id,
+                    ExtractedField.review_status == "PENDING",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert sorted(optional_pending) == sorted(
+            [
+                "item_total",
+                "subtotal",
+                "paid_amount",
+                "customer_name",
+                "customer_contact",
+                "staff_name",
+                "time",
+                "payment_method",
+                "bill_status",
+                "created_by",
+                "customer_type",
+                "cgst",
+                "sgst",
+                "full_charge",
+                "full_charge_tax",
+                "amount_in_words",
+            ]
+        )

@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { ApiError } from '@/lib/api';
 import type { FieldRecord } from '@/lib/api';
 import { useApproveDocument, useRejectDocument } from '@/lib/queries';
 
@@ -14,13 +15,22 @@ import { useApproveDocument, useRejectDocument } from '@/lib/queries';
  * DocumentActions — the document-level verdict: approve or reject.
  *
  * Approval is earned, not clicked: the backend's APPROVAL_BLOCKED 409
- * carries a machine-readable `blockers` list, and this panel renders
- * the same two conditions the backend checks (required fields
- * unresolved; low-confidence fields still pending) from the live
- * field data, so the reviewer sees exactly what stands between them
- * and approval BEFORE the button fails. The blocking-condition rows
- * are computed client-side from the same rule the backend enforces
- * server-side — display only, never enforcement.
+ * carries a machine-readable `blockers` list, and this panel mirrors
+ * the SAME THREE conditions the backend checks (required fields
+ * unresolved; a required ROLE no field carries; low-confidence fields
+ * still pending) from the live field data, so the reviewer sees what
+ * stands between them and approval BEFORE the button fails. When the
+ * server refuses anyway, the refusal's `details.blockers` replace the
+ * local mirror and render with human-readable reasons — the server is
+ * the enforcement truth; this panel is display only.
+ *
+ * The mirror's role table is the TS twin of
+ * `app/domain/field_schema.py` (ADR-007: required roles follow the
+ * product contract — identifier / date / total for invoices; vendor is
+ * optional). Keep the two tables in sync; the parity tests on both
+ * sides of the wire pin the agreement (see
+ * `TestEligibilityParity` server-side and `computeBlockers` parity
+ * client-side).
  *
  * Rejection is always available for a reviewable document and takes
  * an optional reason that lands in the audit trail verbatim.
@@ -37,29 +47,82 @@ export interface DocumentActionsProps {
 /** The backend's CONFIDENCE threshold; mirrored here for display only. */
 const CONFIDENCE_THRESHOLD = 0.75;
 
-/** The two blocking conditions the backend's approval gate checks. */
-function computeBlockers(fields: FieldRecord[]): string[] {
+/**
+ * The invoice contract's required roles and their key aliases — the TS
+ * twin of `_INVOICE_*` in `app/domain/field_schema.py` (keep in sync;
+ * the parity tests pin the agreement). A role is satisfied when ANY of
+ * its aliases is present.
+ */
+const REQUIRED_ROLES: Record<string, readonly string[]> = {
+  identifier: ['invoice_number', 'bill_number', 'bill_no', 'bill_id'],
+  total: ['invoice_total', 'total_amount', 'grand_total'],
+  date: ['date', 'due_date', 'invoice_date', 'bill_date'],
+};
+
+/** One blocking condition: a machine code plus optional role context. */
+interface Blocker {
+  code: 'required_fields_unresolved' | 'required_field_missing' | 'low_confidence_fields_unresolved';
+  /** For required_field_missing: the roles no field carries. */
+  missingRoles?: string[];
+}
+
+function computeBlockers(fields: FieldRecord[]): Blocker[] {
   const requiredUnresolved = fields.some(
     (field) => field.is_required && !['accepted', 'corrected'].includes(field.review_status),
   );
+  const presentKeys = new Set(fields.map((field) => field.field_key));
+  const missingRoles = Object.entries(REQUIRED_ROLES)
+    .filter(([, aliases]) => !aliases.some((alias) => presentKeys.has(alias)))
+    .map(([role]) => role);
   const lowConfidencePending = fields.some(
     (field) => field.confidence < CONFIDENCE_THRESHOLD && field.review_status === 'pending',
   );
-  const blockers: string[] = [];
-  if (requiredUnresolved) blockers.push('required_fields_unresolved');
-  if (lowConfidencePending) blockers.push('low_confidence_fields_unresolved');
+  const blockers: Blocker[] = [];
+  if (requiredUnresolved) {
+    blockers.push({ code: 'required_fields_unresolved' });
+  }
+  if (missingRoles.length > 0) {
+    blockers.push({ code: 'required_field_missing', missingRoles });
+  }
+  if (lowConfidencePending) {
+    blockers.push({ code: 'low_confidence_fields_unresolved' });
+  }
   return blockers;
 }
 
 /** Human-readable copy for each machine-readable blocker code. */
-const BLOCKER_COPY: Record<string, string> = {
-  required_fields_unresolved: 'Required fields without an accepted or corrected value.',
-  low_confidence_fields_unresolved: 'Low-confidence fields still awaiting review.',
-};
+function blockerCopy(blocker: Blocker): string {
+  switch (blocker.code) {
+    case 'required_fields_unresolved':
+      return 'Required fields without an accepted or corrected value.';
+    case 'required_field_missing':
+      return `No extracted field carries the required ${blocker.missingRoles?.join(' and ')} information — re-run extraction or approve with the value added.`;
+    case 'low_confidence_fields_unresolved':
+      return 'Low-confidence fields still awaiting review.';
+  }
+}
+
+/** Human-readable copy for a server refusal's blocker payload. */
+function refusalCopy(blockers: string[], missingRoles: string[]): string[] {
+  return blockers.map((code) => {
+    if (code === 'required_field_missing') {
+      return `No extracted field carries the required ${missingRoles.join(' and ')} information — re-run extraction or approve with the value added.`;
+    }
+    if (code === 'required_fields_unresolved') {
+      return 'Required fields without an accepted or corrected value.';
+    }
+    if (code === 'low_confidence_fields_unresolved') {
+      return 'Low-confidence fields still awaiting review.';
+    }
+    return code;
+  });
+}
 
 export function DocumentActions({ documentStatus, fields, documentId }: DocumentActionsProps) {
   const [isRejecting, setIsRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
+  /** The server's own reasons, shown when a refusal reaches the panel. */
+  const [refusalReasons, setRefusalReasons] = useState<string[]>([]);
 
   const approveDocument = useApproveDocument(documentId);
   const rejectDocument = useRejectDocument(documentId);
@@ -71,10 +134,21 @@ export function DocumentActions({ documentStatus, fields, documentId }: Document
   function handleApprove() {
     approveDocument.mutate(undefined, {
       onSuccess: () => {
+        setRefusalReasons([]);
         toast.success('Document approved — export is now available.');
       },
       onError: (error) => {
-        toast.error(error instanceof Error ? error.message : 'Approval failed.');
+        const reasons =
+          error instanceof ApiError && error.code === 'APPROVAL_BLOCKED'
+            ? refusalCopy(
+                ((error.details as { blockers?: string[] })?.blockers ?? []) as string[],
+                ((error.details as { missing_required_roles?: string[] })?.missing_required_roles ??
+                  []) as string[],
+              )
+            : [];
+        setRefusalReasons(reasons);
+        const reason = reasons.length > 0 ? ` Blocked: ${reasons.join(' ')}` : '';
+        toast.error(`Approval failed.${reason}`);
       },
     });
   }
@@ -108,21 +182,34 @@ export function DocumentActions({ documentStatus, fields, documentId }: Document
   return (
     <div className="border border-rule bg-paper p-4">
       <div className="flex flex-col gap-3">
-        {blockers.length > 0 ? (
+        {refusalReasons.length > 0 ? (
+          <div className="border border-rule bg-paper-muted p-3">
+            <p className="text-xs font-semibold text-ink">The server refused approval:</p>
+            <ul className="mt-2 space-y-1">
+              {refusalReasons.map((reason) => (
+                <li key={reason} className="flex items-center gap-2 text-xs text-ink-muted">
+                  <Badge variant="status-rejected">refused</Badge>
+                  {reason}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : blockers.length > 0 ? (
           <div className="border border-rule bg-paper-muted p-3">
             <p className="text-xs font-semibold text-ink">Approval is blocked until:</p>
             <ul className="mt-2 space-y-1">
-              {blockers.map((blocker) => (
-                <li key={blocker} className="flex items-center gap-2 text-xs text-ink-muted">
+              {blockers.map((blocker, index) => (
+                <li key={`${blocker.code}-${index}`} className="flex items-center gap-2 text-xs text-ink-muted">
                   <Badge variant="status-rejected">blocked</Badge>
-                  {BLOCKER_COPY[blocker] ?? blocker}
+                  {blockerCopy(blocker)}
                 </li>
               ))}
             </ul>
           </div>
         ) : (
           <p className="text-xs text-ink-muted">
-            Every field is resolved — approval will certify the reviewed data.
+            Every field is resolved and all required information is present — approval will certify
+            the reviewed data.
           </p>
         )}
 
